@@ -1,0 +1,160 @@
+name: Build Engine & Galaxy A36 Test App
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '.github/workflows/build-a36-test-app.yml'
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - 'llama.cpp/CMakeLists.txt'
+      - 'llama.cpp/CMakePresets.json'
+      - 'llama.cpp/ggml/**'
+      - 'llama.cpp/src/**'
+      - 'llama.cpp/include/**'
+      - 'llama.cpp/tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/build-a36-test-app.yml'
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - 'llama.cpp/CMakeLists.txt'
+      - 'llama.cpp/CMakePresets.json'
+      - 'llama.cpp/ggml/**'
+      - 'llama.cpp/src/**'
+      - 'llama.cpp/include/**'
+      - 'llama.cpp/tests/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  engine-host-tests:
+    name: Engine Host Kernel & Threadpool Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CMake & Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake
+
+      - name: Configure & Build Host Engine Test Suite
+        run: |
+          cmake -S llama.cpp -B llama.cpp/build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_OPENMP=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_TESTS=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build llama.cpp/build-host --target test-arm64-a36-kernels -j "$(nproc)"
+
+      - name: Run Engine C++ Parity & Lifecycle Tests
+        run: |
+          ctest --test-dir llama.cpp/build-host --output-on-failure -R test-arm64-a36-kernels
+
+  engine-android-arm64:
+    name: Engine arm64-v8a NDK Build & ISA Check
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: "27.3.13750724"
+      CMAKE_VERSION: "3.31.6"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Setup Android SDK, CMake & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools cmake;3.31.6 ndk;27.3.13750724"
+
+      - name: Configure Environment
+        run: |
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "PATH=${ANDROID_SDK_ROOT}/cmake/${CMAKE_VERSION}/bin:${PATH}" >> "${GITHUB_ENV}"
+
+      - name: Configure & Build llama.cpp (Galaxy A36 arm64-v8a)
+        run: |
+          cmake -S llama.cpp --preset android-arm64-a36-release
+          cmake --build llama.cpp/build-android-arm64-a36-release -j "$(nproc)"
+
+      - name: Verify AArch64 ELF & DotProd/FP16 Codegen
+        run: |
+          READELF="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          OBJDUMP="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          "${READELF}" -h llama.cpp/build-android-arm64-a36-release/bin/test-arm64-a36-kernels | grep -q "AArch64"
+          SDOT_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bsdot\b|\budot\b" || true)"
+          FMLA_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bfmla\b|\bfcvtl\b" || true)"
+          I8MM_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bsmmla\b|\busmmla\b" || true)"
+          echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} SMMLA=${I8MM_COUNT}"
+          test "${SDOT_COUNT}" -gt 0
+          test "${FMLA_COUNT}" -gt 0
+          test "${I8MM_COUNT}" -eq 0
+
+      - name: Upload Engine Binary Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-cpp-engine-arm64-a36
+          path: |
+            llama.cpp/build-android-arm64-a36-release/bin/
+            llama.cpp/scripts/bench-galaxy-a36.sh
+
+  android-test-app:
+    name: Build Android Test Runner APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    needs: [engine-host-tests, engine-android-arm64]
+    env:
+      NDK_VERSION: "27.3.13750724"
+      CMAKE_VERSION: "3.31.6"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: temurin
+
+      - name: Setup Android SDK, CMake & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 cmake;3.31.6 ndk;27.3.13750724"
+
+      - name: Setup Gradle Caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android Unit & ViewModel Tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon -PtargetAbis=arm64-v8a
+
+      - name: Build Galaxy A36 Test Runner Debug APK
+        run: |
+          ./gradlew :app:assembleDebug --no-daemon -PtargetAbis=arm64-v8a
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "lib/arm64-v8a/liba36_test_runner.so"
+
+      - name: Upload Installable APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-engine-a36-test-runner-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

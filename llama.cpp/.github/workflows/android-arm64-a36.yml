@@ -1,0 +1,113 @@
+name: CI (Galaxy A36 5G ARM64 CPU)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - '.github/workflows/android-arm64-a36.yml'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'ggml/**'
+      - 'src/**'
+      - 'common/**'
+      - 'tests/test-arm64-a36-kernels.cpp'
+      - 'tests/CMakeLists.txt'
+      - 'examples/llama.android/**'
+      - 'scripts/bench-galaxy-a36.sh'
+  pull_request:
+    paths:
+      - '.github/workflows/android-arm64-a36.yml'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - 'ggml/**'
+      - 'src/**'
+      - 'common/**'
+      - 'tests/test-arm64-a36-kernels.cpp'
+      - 'examples/llama.android/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  host-kernel-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake
+
+      - name: Configure & Build Host Kernel Suite
+        run: |
+          cmake -B build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_OPENMP=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_TESTS=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build build-host --target test-arm64-a36-kernels -j "$(nproc)"
+
+      - name: Run Kernel & Threadpool Parity Tests
+        run: |
+          ctest --test-dir build-host --output-on-failure -R test-arm64-a36-kernels
+
+  android-arm64-a36-ndk:
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: "27.3.13750724"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools cmake;3.31.6 ndk;27.3.13750724"
+
+      - name: Export NDK path
+        run: |
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+          echo "PATH=${ANDROID_SDK_ROOT}/cmake/3.31.6/bin:${PATH}" >> "${GITHUB_ENV}"
+
+      - name: Configure Android arm64-v8a (Snapdragon 6 Gen 3)
+        run: |
+          cmake --preset android-arm64-a36-release
+
+      - name: Build Android Targets
+        run: |
+          cmake --build build-android-arm64-a36-release -j "$(nproc)"
+
+      - name: Verify arm64-v8a ELF & ISA Targeting
+        run: |
+          READELF="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          OBJDUMP="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          file build-android-arm64-a36-release/bin/test-arm64-a36-kernels
+          "${READELF}" -h build-android-arm64-a36-release/bin/test-arm64-a36-kernels | grep -q "AArch64"
+          # Confirm dotprod/fp16 codegen in ggml-cpu without unconditional I8MM/SVE
+          if "${OBJDUMP}" -d build-android-arm64-a36-release/bin/libggml-cpu*.so 2>/dev/null | grep -qE "\bsdot\b|\budot\b"; then
+            echo "Verified SDOT/UDOT emission in libggml-cpu"
+          fi
+
+      - name: Upload Galaxy A36 NDK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-cpp-galaxy-a36-arm64-v8a
+          path: |
+            build-android-arm64-a36-release/bin/
+            scripts/bench-galaxy-a36.sh

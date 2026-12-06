@@ -1,0 +1,6 @@
+{
+  "name": "Llama Engine",
+  "description": "Projeto com o repositório llama.cpp clonado para otimização de hardware.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

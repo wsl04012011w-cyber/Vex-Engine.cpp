@@ -1,0 +1,44 @@
+<resources>
+    <string name="app_name">Llama Engine</string>
+    <string name="top_bar_title">Llama Engine • A36 CPU Lab</string>
+    <string name="tab_hardware">Hardware</string>
+    <string name="tab_tests">Testes CPU</string>
+    <string name="tab_benchmark">Benchmark</string>
+
+    <string name="loading_device">Lendo dispositivo…</string>
+    <string name="detecting_hardware">Detectando SoC, memória e instruções ARM64…</string>
+    <string name="ram_budget_title">Memória RAM e Orçamento ggml</string>
+    <string name="isa_features_title">Instruções ARM64 (Interseção entre núcleos)</string>
+    <string name="isa_features_subtitle">Detectado dinamicamente via /proc/cpuinfo + getauxval</string>
+    <string name="cpu_cores_title">Topologia e Frequências CPU</string>
+    <string name="thermal_zones_title">Sensores Térmicos</string>
+
+    <string name="kernel_suite_title">Suíte de Verificação ggml / ARM64</string>
+    <string name="kernel_suite_desc">Executa os testes nativos reais de topologia big.LITTLE, /proc/meminfo, threadpool, FP16, operadores NEON e quantização.</string>
+    <string name="run_kernel_suite">Executar Suíte Completa</string>
+    <string name="running_tests">Executando…</string>
+    <string name="suite_all_passed">Todos os testes passaram</string>
+    <string name="suite_some_failed">Falha detectada na suíte</string>
+    <string name="empty_suite_title">Pronto para validar a engine CPU</string>
+    <string name="empty_suite_hint">Toque em Executar Suíte Completa para rodar os 6 testes diretamente no processador do aparelho.</string>
+    <string name="report_copied_snackbar">Relatório técnico copiado para a área de transferência.</string>
+
+    <string name="microbench_title">Micro-Benchmark Sintético CPU</string>
+    <string name="microbench_desc">Compara 4 threads fixadas nos P-cores contra todos os núcleos em MatMul Q4_K, Q6_K, Q8_0 e F16 sem precisar de arquivo GGUF.</string>
+    <string name="run_microbench_cta">Comparar P-cores vs Todos</string>
+    <string name="running_microbench">Medindo GFLOP/s…</string>
+
+    <string name="gguf_bench_title">Benchmark GGUF Real</string>
+    <string name="gguf_bench_desc">Selecione um modelo .gguf salvo no celular via Android Document Picker (zero-copy mmap sem permissões amplas).</string>
+    <string name="select_gguf_file">Selecionar arquivo .gguf</string>
+    <string name="run_gguf_bench_cta">Rodar Benchmark GGUF</string>
+    <string name="running_gguf_bench">Executando inferência…</string>
+
+    <string name="cd_soc_icon">Processador e arquitetura do dispositivo</string>
+    <string name="cd_refresh_telemetry">Atualizar telemetria de hardware</string>
+    <string name="cd_memory_icon">Uso de memória RAM</string>
+    <string name="cd_cpu_freq_icon">Frequências dos núcleos CPU</string>
+    <string name="cd_thermal_icon">Temperatura dos sensores térmicos</string>
+    <string name="cd_suite_status">Resultado geral da suíte de testes</string>
+    <string name="cd_copy_report">Copiar relatório de testes</string>
+</resources>
