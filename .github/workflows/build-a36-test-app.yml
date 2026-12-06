@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - master
+      - 'import/**'
     paths:
       - '.github/workflows/build-a36-test-app.yml'
       - 'app/**'
@@ -18,6 +19,7 @@ on:
       - 'llama.cpp/src/**'
       - 'llama.cpp/include/**'
       - 'llama.cpp/tests/**'
+      - 'llama.cpp/scripts/**'
   pull_request:
     paths:
       - '.github/workflows/build-a36-test-app.yml'
@@ -31,6 +33,7 @@ on:
       - 'llama.cpp/src/**'
       - 'llama.cpp/include/**'
       - 'llama.cpp/tests/**'
+      - 'llama.cpp/scripts/**'
 
 permissions:
   contents: read
