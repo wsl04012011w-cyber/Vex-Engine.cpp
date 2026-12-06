@@ -2,6 +2,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 #include "ggml-feats.h"
+#include "ggml-quants.h"
 
 #include <algorithm>
 #include <cmath>
@@ -407,7 +408,10 @@ void test_quant_and_mul_mat_parity() {
     ggml_cpu_init();
     CpuBackendGuard cpu(4);
 
-    // 1. Direct quantize_row parity vs reference from_float_ref for Q8_0, Q8_1, Q8_K
+    // 1. Direct activation-quantizer parity.
+    // Q8_1 intentionally has no generic to_float hook, while Q8_K has neither
+    // generic to_float nor from_float_ref hooks. Use the format-specific
+    // reference/dequantization entry points for those activation formats.
     const enum ggml_type q_act_types[] = { GGML_TYPE_Q8_0, GGML_TYPE_Q8_1, GGML_TYPE_Q8_K };
     for (enum ggml_type qt : q_act_types) {
         const int n = 512;
@@ -415,17 +419,45 @@ void test_quant_and_mul_mat_parity() {
         for (int i = 0; i < n; ++i) {
             src[i] = make_val(static_cast<size_t>(i), 0.05f);
         }
+
         const struct ggml_type_traits * tt = ggml_get_type_traits(qt);
         const struct ggml_type_traits_cpu * ctt = ggml_get_type_traits_cpu(qt);
-        CHECK_TRUE(tt != nullptr && tt->to_float != nullptr && tt->from_float_ref != nullptr, "missing type traits");
+        CHECK_TRUE(tt != nullptr, "missing base type traits");
         CHECK_TRUE(ctt != nullptr && ctt->from_float != nullptr, "missing cpu quantize fn");
 
         const size_t nbytes = ggml_row_size(qt, n);
         std::vector<uint8_t> q_opt(nbytes, 0);
         std::vector<uint8_t> q_ref(nbytes, 0);
         ctt->from_float(src.data(), q_opt.data(), n);
+
+        if (qt == GGML_TYPE_Q8_K) {
+            quantize_row_q8_K_ref(src.data(), reinterpret_cast<block_q8_K *>(q_ref.data()), n);
+
+            std::vector<float> dq_opt(n), dq_ref(n);
+            dequantize_row_q8_K(reinterpret_cast<const block_q8_K *>(q_opt.data()), dq_opt.data(), n);
+            dequantize_row_q8_K(reinterpret_cast<const block_q8_K *>(q_ref.data()), dq_ref.data(), n);
+
+            double max_diff = 0.0;
+            for (int i = 0; i < n; ++i) {
+                max_diff = std::max(max_diff, static_cast<double>(std::fabs(dq_opt[i] - dq_ref[i])));
+                CHECK_TRUE(std::fabs(dq_opt[i] - src[i]) < 0.08f, "q8_K dequant vs src error too large");
+            }
+            CHECK_TRUE(max_diff < 0.04, "q8_K optimized vs reference mismatch");
+            continue;
+        }
+
+        CHECK_TRUE(tt->from_float_ref != nullptr, "missing reference quantizer");
         tt->from_float_ref(src.data(), q_ref.data(), n);
 
+        if (qt == GGML_TYPE_Q8_1) {
+            // Q8_1 is an intermediate dot-product format and deliberately has
+            // no public generic dequantizer; compare its complete packed blocks.
+            CHECK_TRUE(std::memcmp(q_opt.data(), q_ref.data(), nbytes) == 0,
+                       "q8_1 optimized vs reference packed blocks mismatch");
+            continue;
+        }
+
+        CHECK_TRUE(tt->to_float != nullptr, "missing generic dequantizer");
         std::vector<float> dq_opt(n), dq_ref(n);
         tt->to_float(q_opt.data(), dq_opt.data(), n);
         tt->to_float(q_ref.data(), dq_ref.data(), n);
