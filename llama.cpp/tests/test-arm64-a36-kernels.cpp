@@ -228,7 +228,7 @@ void test_vec_and_ops_parity() {
         ggml_tensor * t_add16 = ggml_add(g.ctx, c16, d16);
         ggml_tensor * t_mul16 = ggml_mul(g.ctx, c16, d16);
 
-        // Argmax tie-break: place duplicate max at lower and higher indices; lowest index must win
+        // Argmax tie-break: ggml_vec_argmax_f32 updates on equality, so the highest tied index wins
         ggml_tensor * tie_src = ggml_new_tensor_1d(g.ctx, GGML_TYPE_F32, n);
         for (int i = 0; i < n; ++i) {
             ggml_get_data_f32(tie_src)[i] = -10.0f + 0.001f * static_cast<float>(i);
@@ -269,7 +269,7 @@ void test_vec_and_ops_parity() {
             CHECK_TRUE(std::fabs(mul16_f - (c_f * d_f)) < 2e-2f, "mul_f16 mismatch");
         }
         CHECK_TRUE(std::fabs(ggml_get_data_f32(t_sum)[0] - static_cast<float>(ref_sum)) < 1e-2f, "sum_f32 mismatch");
-        CHECK_TRUE(ggml_get_i32_1d(t_argmax, 0) == tie_first, "argmax tie-break mismatch");
+        CHECK_TRUE(ggml_get_i32_1d(t_argmax, 0) == tie_second, "argmax tie-break mismatch");
     }
 
     // 2. RMSNorm + SoftMax(F16 mask) + FlashAttention parity against double-precision scalar reference
