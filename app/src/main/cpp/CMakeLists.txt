@@ -36,7 +36,7 @@ endif()
 set(GGML_ARM_Q8_0_DOTPROD_UNROLL "${_q8_unroll}" CACHE STRING "" FORCE)
 set(_q8_experiment "$ENV{VEX_Q8_EXPERIMENT}")
 if ("${_q8_experiment}" STREQUAL "")
-    set(_q8_experiment "ON")
+    set(_q8_experiment "OFF")
 endif()
 if (NOT "${_q8_experiment}" STREQUAL "ON" AND
     NOT "${_q8_experiment}" STREQUAL "OFF")
