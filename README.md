@@ -17,8 +17,8 @@ Projeto de engenharia e validação do llama.cpp para testes no Samsung Galaxy A
 1. Abra a aba **Actions** deste repositório.
 2. Selecione **Build Engine & Galaxy A36 Test App**.
 3. Use **Run workflow** e escolha a branch import/optimizer-a36-20261206 (ou a branch de trabalho desejada).
-4. Aguarde os três jobs: testes host, build Android ARM64/checagem de ISA e build do APK.
-5. Baixe os artefatos llama-cpp-engine-arm64-a36 e llama-engine-a36-test-runner-apk na execução concluída.
+4. Aguarde os testes host, a checagem de ISA ARM64 e as três builds de APK (2x, 4x e 8x).
+5. Baixe os artefatos `vex-engine-a36-q8-unroll-2x-arm64`, `vex-engine-a36-q8-unroll-4x-arm64` e `vex-engine-a36-q8-unroll-8x-arm64` na execução concluída.
 
 Pushes nas branches main, master e import/** também acionam o workflow quando os caminhos monitorados são alterados. Pull requests com alterações nesses caminhos executam a mesma validação.
 
