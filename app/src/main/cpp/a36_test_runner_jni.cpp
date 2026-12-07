@@ -907,6 +907,10 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
 
     const ProcMemSnapshot mem_before = read_proc_meminfo();
     std::ostringstream out;
+#ifndef GGML_ARM_Q8_0_DOTPROD_UNROLL
+#define GGML_ARM_Q8_0_DOTPROD_UNROLL 4
+#endif
+    LOGI("Q8_0 DotProd unroll variant=%d", GGML_ARM_Q8_0_DOTPROD_UNROLL);
 
     if (fd < 0) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"File descriptor GGUF invalido.\"}");
@@ -1026,6 +1030,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     llama_backend_free();
 
     out << "{\"ok\":" << (ok ? "true" : "false")
+        << ",\"q8DotprodUnroll\":" << GGML_ARM_Q8_0_DOTPROD_UNROLL
         << ",\"loadMs\":" << load_ms
         << ",\"ppTokPerSec\":" << pp_tok_s
         << ",\"tgTokPerSec\":" << tg_tok_s

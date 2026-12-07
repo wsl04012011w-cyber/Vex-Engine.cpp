@@ -75,6 +75,7 @@ jobs:
     env:
       NDK_VERSION: "27.3.13750724"
       CMAKE_VERSION: "3.31.6"
+      VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -125,8 +126,12 @@ jobs:
             llama.cpp/scripts/bench-galaxy-a36.sh
 
   android-test-app:
-    name: Build Android Test Runner Release APK (arm64-v8a)
+    name: Build Android Test Runner Release APK (Q8_0 unroll ${{ matrix.q8_unroll }}x)
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        q8_unroll: [2, 4, 8]
     needs: [engine-host-tests, engine-android-arm64]
     env:
       NDK_VERSION: "27.3.13750724"
@@ -156,6 +161,7 @@ jobs:
 
       - name: Build Optimized Release APK (arm64-v8a)
         run: |
+          echo "Building Q8_0 DotProd unroll=${VEX_Q8_UNROLL}x"
           ./gradlew :app:assembleRelease --no-daemon -PtargetAbis=arm64-v8a
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
@@ -170,6 +176,6 @@ jobs:
       - name: Upload Installable Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: vex-engine-a36-release-arm64
+          name: vex-engine-a36-q8-unroll-${{ matrix.q8_unroll }}x-arm64
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

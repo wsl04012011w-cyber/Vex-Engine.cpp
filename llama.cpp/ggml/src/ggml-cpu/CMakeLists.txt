@@ -17,6 +17,12 @@ function(ggml_add_cpu_backend_features cpu_name arch)
     target_link_libraries(${cpu_name} PRIVATE ${GGML_CPU_FEATS_NAME})
 endfunction()
 
+set(GGML_ARM_Q8_0_DOTPROD_UNROLL "4" CACHE STRING "ARM NEON DotProd Q8_0 loop unroll (2, 4, or 8)")
+set_property(CACHE GGML_ARM_Q8_0_DOTPROD_UNROLL PROPERTY STRINGS 2 4 8)
+if (NOT GGML_ARM_Q8_0_DOTPROD_UNROLL MATCHES "^(2|4|8)$")
+    message(FATAL_ERROR "GGML_ARM_Q8_0_DOTPROD_UNROLL must be 2, 4, or 8")
+endif()
+
 function(ggml_add_cpu_backend_variant_impl tag_name)
     if (tag_name)
         set(GGML_CPU_NAME ggml-cpu-${tag_name})
@@ -100,6 +106,9 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
     endif()
 
     if (GGML_SYSTEM_ARCH STREQUAL "ARM")
+        target_compile_definitions(${GGML_CPU_NAME} PRIVATE
+            GGML_ARM_Q8_0_DOTPROD_UNROLL=${GGML_ARM_Q8_0_DOTPROD_UNROLL})
+        message(STATUS "ARM Q8_0 DotProd unroll: ${GGML_ARM_Q8_0_DOTPROD_UNROLL}")
         message(STATUS "ARM detected")
         list(APPEND GGML_CPU_SOURCES
             ggml-cpu/arch/arm/quants.c

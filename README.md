@@ -22,6 +22,19 @@ Projeto de engenharia e validação do llama.cpp para testes no Samsung Galaxy A
 
 Pushes nas branches main, master e import/** também acionam o workflow quando os caminhos monitorados são alterados. Pull requests com alterações nesses caminhos executam a mesma validação.
 
+## Variantes do kernel Q8_0 (decode)
+
+A CI gera três APKs independentes para comparação do loop ARM NEON + DotProd usado no caminho Q8_0 × Q8_0:
+- `vex-engine-a36-q8-unroll-2x-arm64`
+- `vex-engine-a36-q8-unroll-4x-arm64`
+- `vex-engine-a36-q8-unroll-8x-arm64`
+
+O fator controla quantos blocos de 32 valores são processados por iteração e quantos acumuladores independentes são mantidos. O valor 4x continua sendo o padrão para builds locais; a CI seleciona cada variante por `VEX_Q8_UNROLL=2|4|8`. O valor usado também aparece no JSON do benchmark GGUF como `q8DotprodUnroll`.
+
+Para comparar no Galaxy A36, instale e teste cada APK separadamente usando o mesmo GGUF Q8_0, 4 threads, afinidade P-core, batch/ubatch, repack e KV cache. Faça pelo menos três rodadas por variante, alternando a ordem (2x, 4x, 8x; depois 8x, 4x, 2x) para reduzir viés térmico. Compare a mediana de **Decode tok/s**, não a melhor rodada isolada. Não mude para Q4: o objetivo desta comparação é manter os pesos Q8_0.
+
+O loop 8x usa maior pressão de registradores; ele é experimental e não será promovido a padrão sem ganho repetível e sem perda de estabilidade. O kernel I8MM `nrc == 2` e o dispatch KleidiAI permanecem inalterados.
+
 ## Benchmark no aparelho
 
 Requisitos: Linux/macOS com Android Platform Tools (adb), dispositivo conectado com depuração USB autorizada, binários Android ARM64 compilados e um modelo GGUF local.

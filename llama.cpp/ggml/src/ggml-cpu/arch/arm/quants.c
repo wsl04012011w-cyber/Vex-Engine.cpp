@@ -1471,6 +1471,23 @@ void ggml_vec_dot_q5_1_q8_1(int n, float * GGML_RESTRICT s, size_t bs, const voi
     *s = sumf;
 }
 
+#if defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
+static inline float32x4_t ggml_arm_q8_0_dotprod_accumulate(
+        float32x4_t acc,
+        const block_q8_0 * GGML_RESTRICT x,
+        const block_q8_0 * GGML_RESTRICT y) {
+    const int8x16_t x0 = vld1q_s8(x->qs);
+    const int8x16_t x1 = vld1q_s8(x->qs + 16);
+    const int8x16_t y0 = vld1q_s8(y->qs);
+    const int8x16_t y1 = vld1q_s8(y->qs + 16);
+    const int32x4_t dot = vaddq_s32(
+        ggml_vdotq_s32(vdupq_n_s32(0), x0, y0),
+        ggml_vdotq_s32(vdupq_n_s32(0), x1, y1));
+    const float scale = GGML_CPU_FP16_TO_FP32(x->d) * GGML_CPU_FP16_TO_FP32(y->d);
+    return vmlaq_n_f32(acc, vcvtq_f32_s32(dot), scale);
+}
+#endif
+
 void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK8_0;
     const int nb = n / qk;
@@ -1675,8 +1692,18 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
     }
 #elif defined(__ARM_NEON)
 #if defined(__ARM_FEATURE_DOTPROD)
-    // Four-way Q8_0 dot-product loop: independent accumulators expose more
-    // instruction-level parallelism while preserving sequential weight reads.
+#if GGML_ARM_Q8_0_DOTPROD_UNROLL == 2
+    float32x4_t sumv0 = vdupq_n_f32(0.0f);
+    float32x4_t sumv1 = vdupq_n_f32(0.0f);
+
+    for (; ib + 1 < nb; ib += 2) {
+        __builtin_prefetch(&x[ib + 6], 0, 1);
+        __builtin_prefetch(&y[ib + 6], 0, 3);
+        sumv0 = ggml_arm_q8_0_dotprod_accumulate(sumv0, &x[ib + 0], &y[ib + 0]);
+        sumv1 = ggml_arm_q8_0_dotprod_accumulate(sumv1, &x[ib + 1], &y[ib + 1]);
+    }
+    sumf = vaddvq_f32(sumv0) + vaddvq_f32(sumv1);
+#elif GGML_ARM_Q8_0_DOTPROD_UNROLL == 4
     float32x4_t sumv0 = vdupq_n_f32(0.0f);
     float32x4_t sumv1 = vdupq_n_f32(0.0f);
     float32x4_t sumv2 = vdupq_n_f32(0.0f);
@@ -1685,64 +1712,61 @@ void ggml_vec_dot_q8_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
     for (; ib + 3 < nb; ib += 4) {
         __builtin_prefetch(&x[ib + 12], 0, 1);
         __builtin_prefetch(&y[ib + 12], 0, 3);
-        const block_q8_0 * GGML_RESTRICT x0 = &x[ib + 0];
-        const block_q8_0 * GGML_RESTRICT x1 = &x[ib + 1];
-        const block_q8_0 * GGML_RESTRICT x2 = &x[ib + 2];
-        const block_q8_0 * GGML_RESTRICT x3 = &x[ib + 3];
-        const block_q8_0 * GGML_RESTRICT y0 = &y[ib + 0];
-        const block_q8_0 * GGML_RESTRICT y1 = &y[ib + 1];
-        const block_q8_0 * GGML_RESTRICT y2 = &y[ib + 2];
-        const block_q8_0 * GGML_RESTRICT y3 = &y[ib + 3];
-
-        const int8x16_t x0_0 = vld1q_s8(x0->qs), x0_1 = vld1q_s8(x0->qs + 16);
-        const int8x16_t x1_0 = vld1q_s8(x1->qs), x1_1 = vld1q_s8(x1->qs + 16);
-        const int8x16_t x2_0 = vld1q_s8(x2->qs), x2_1 = vld1q_s8(x2->qs + 16);
-        const int8x16_t x3_0 = vld1q_s8(x3->qs), x3_1 = vld1q_s8(x3->qs + 16);
-        const int8x16_t y0_0 = vld1q_s8(y0->qs), y0_1 = vld1q_s8(y0->qs + 16);
-        const int8x16_t y1_0 = vld1q_s8(y1->qs), y1_1 = vld1q_s8(y1->qs + 16);
-        const int8x16_t y2_0 = vld1q_s8(y2->qs), y2_1 = vld1q_s8(y2->qs + 16);
-        const int8x16_t y3_0 = vld1q_s8(y3->qs), y3_1 = vld1q_s8(y3->qs + 16);
-
-        sumv0 = vmlaq_n_f32(sumv0, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x0_0, y0_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x0_1, y0_1))),
-            GGML_CPU_FP16_TO_FP32(x0->d) * GGML_CPU_FP16_TO_FP32(y0->d));
-        sumv1 = vmlaq_n_f32(sumv1, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x1_0, y1_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x1_1, y1_1))),
-            GGML_CPU_FP16_TO_FP32(x1->d) * GGML_CPU_FP16_TO_FP32(y1->d));
-        sumv2 = vmlaq_n_f32(sumv2, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x2_0, y2_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x2_1, y2_1))),
-            GGML_CPU_FP16_TO_FP32(x2->d) * GGML_CPU_FP16_TO_FP32(y2->d));
-        sumv3 = vmlaq_n_f32(sumv3, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x3_0, y3_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x3_1, y3_1))),
-            GGML_CPU_FP16_TO_FP32(x3->d) * GGML_CPU_FP16_TO_FP32(y3->d));
+        sumv0 = ggml_arm_q8_0_dotprod_accumulate(sumv0, &x[ib + 0], &y[ib + 0]);
+        sumv1 = ggml_arm_q8_0_dotprod_accumulate(sumv1, &x[ib + 1], &y[ib + 1]);
+        sumv2 = ggml_arm_q8_0_dotprod_accumulate(sumv2, &x[ib + 2], &y[ib + 2]);
+        sumv3 = ggml_arm_q8_0_dotprod_accumulate(sumv3, &x[ib + 3], &y[ib + 3]);
     }
-
     sumf = vaddvq_f32(sumv0) + vaddvq_f32(sumv1) +
            vaddvq_f32(sumv2) + vaddvq_f32(sumv3);
+#else // GGML_ARM_Q8_0_DOTPROD_UNROLL == 8
+    float32x4_t sumv0 = vdupq_n_f32(0.0f);
+    float32x4_t sumv1 = vdupq_n_f32(0.0f);
+    float32x4_t sumv2 = vdupq_n_f32(0.0f);
+    float32x4_t sumv3 = vdupq_n_f32(0.0f);
+    float32x4_t sumv4 = vdupq_n_f32(0.0f);
+    float32x4_t sumv5 = vdupq_n_f32(0.0f);
+    float32x4_t sumv6 = vdupq_n_f32(0.0f);
+    float32x4_t sumv7 = vdupq_n_f32(0.0f);
 
+    for (; ib + 7 < nb; ib += 8) {
+        __builtin_prefetch(&x[ib + 20], 0, 1);
+        __builtin_prefetch(&y[ib + 20], 0, 3);
+        sumv0 = ggml_arm_q8_0_dotprod_accumulate(sumv0, &x[ib + 0], &y[ib + 0]);
+        sumv1 = ggml_arm_q8_0_dotprod_accumulate(sumv1, &x[ib + 1], &y[ib + 1]);
+        sumv2 = ggml_arm_q8_0_dotprod_accumulate(sumv2, &x[ib + 2], &y[ib + 2]);
+        sumv3 = ggml_arm_q8_0_dotprod_accumulate(sumv3, &x[ib + 3], &y[ib + 3]);
+        sumv4 = ggml_arm_q8_0_dotprod_accumulate(sumv4, &x[ib + 4], &y[ib + 4]);
+        sumv5 = ggml_arm_q8_0_dotprod_accumulate(sumv5, &x[ib + 5], &y[ib + 5]);
+        sumv6 = ggml_arm_q8_0_dotprod_accumulate(sumv6, &x[ib + 6], &y[ib + 6]);
+        sumv7 = ggml_arm_q8_0_dotprod_accumulate(sumv7, &x[ib + 7], &y[ib + 7]);
+    }
+    sumf = vaddvq_f32(sumv0) + vaddvq_f32(sumv1) +
+           vaddvq_f32(sumv2) + vaddvq_f32(sumv3) +
+           vaddvq_f32(sumv4) + vaddvq_f32(sumv5) +
+           vaddvq_f32(sumv6) + vaddvq_f32(sumv7);
+
+    // Finish a possible four-block remainder with independent accumulators.
+    float32x4_t tail4_0 = vdupq_n_f32(0.0f);
+    float32x4_t tail4_1 = vdupq_n_f32(0.0f);
+    float32x4_t tail4_2 = vdupq_n_f32(0.0f);
+    float32x4_t tail4_3 = vdupq_n_f32(0.0f);
+    for (; ib + 3 < nb; ib += 4) {
+        tail4_0 = ggml_arm_q8_0_dotprod_accumulate(tail4_0, &x[ib + 0], &y[ib + 0]);
+        tail4_1 = ggml_arm_q8_0_dotprod_accumulate(tail4_1, &x[ib + 1], &y[ib + 1]);
+        tail4_2 = ggml_arm_q8_0_dotprod_accumulate(tail4_2, &x[ib + 2], &y[ib + 2]);
+        tail4_3 = ggml_arm_q8_0_dotprod_accumulate(tail4_3, &x[ib + 3], &y[ib + 3]);
+    }
+    sumf += vaddvq_f32(tail4_0) + vaddvq_f32(tail4_1) +
+            vaddvq_f32(tail4_2) + vaddvq_f32(tail4_3);
+#endif
+
+    // Two-block vector tail shared by the 2x, 4x and 8x variants.
     float32x4_t tail0 = vdupq_n_f32(0.0f);
     float32x4_t tail1 = vdupq_n_f32(0.0f);
     for (; ib + 1 < nb; ib += 2) {
-        const block_q8_0 * GGML_RESTRICT x0 = &x[ib + 0];
-        const block_q8_0 * GGML_RESTRICT x1 = &x[ib + 1];
-        const block_q8_0 * GGML_RESTRICT y0 = &y[ib + 0];
-        const block_q8_0 * GGML_RESTRICT y1 = &y[ib + 1];
-        const int8x16_t x0_0 = vld1q_s8(x0->qs), x0_1 = vld1q_s8(x0->qs + 16);
-        const int8x16_t x1_0 = vld1q_s8(x1->qs), x1_1 = vld1q_s8(x1->qs + 16);
-        const int8x16_t y0_0 = vld1q_s8(y0->qs), y0_1 = vld1q_s8(y0->qs + 16);
-        const int8x16_t y1_0 = vld1q_s8(y1->qs), y1_1 = vld1q_s8(y1->qs + 16);
-        tail0 = vmlaq_n_f32(tail0, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x0_0, y0_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x0_1, y0_1))),
-            GGML_CPU_FP16_TO_FP32(x0->d) * GGML_CPU_FP16_TO_FP32(y0->d));
-        tail1 = vmlaq_n_f32(tail1, vcvtq_f32_s32(vaddq_s32(
-            ggml_vdotq_s32(vdupq_n_s32(0), x1_0, y1_0),
-            ggml_vdotq_s32(vdupq_n_s32(0), x1_1, y1_1))),
-            GGML_CPU_FP16_TO_FP32(x1->d) * GGML_CPU_FP16_TO_FP32(y1->d));
+        tail0 = ggml_arm_q8_0_dotprod_accumulate(tail0, &x[ib + 0], &y[ib + 0]);
+        tail1 = ggml_arm_q8_0_dotprod_accumulate(tail1, &x[ib + 1], &y[ib + 1]);
     }
     sumf += vaddvq_f32(tail0) + vaddvq_f32(tail1);
 #else

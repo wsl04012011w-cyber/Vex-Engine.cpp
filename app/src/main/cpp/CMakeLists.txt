@@ -22,6 +22,18 @@ set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE) # ARM KleidiAI Q8_0/Q4 GEMV kernels with runtime CPU dispatch
 set(GGML_CPU_REPACK ON CACHE BOOL "" FORCE)
 
+# CI builds the same test runner with separate Q8_0 DotProd unroll factors.
+# Local builds default to the current 4x candidate.
+set(_q8_unroll "$ENV{VEX_Q8_UNROLL}")
+if ("\${_q8_unroll}" STREQUAL "")
+    set(_q8_unroll "4")
+endif()
+if (NOT "\${_q8_unroll}" MATCHES "^(2|4|8)$")
+    message(FATAL_ERROR "VEX_Q8_UNROLL must be 2, 4, or 8")
+endif()
+set(GGML_ARM_Q8_0_DOTPROD_UNROLL "\${_q8_unroll}" CACHE STRING "" FORCE)
+message(STATUS "Vex Engine Q8_0 DotProd unroll variant: \${GGML_ARM_Q8_0_DOTPROD_UNROLL}")
+
 if (DEFINED ANDROID_ABI)
     if (ANDROID_ABI STREQUAL "arm64-v8a")
         set(GGML_SYSTEM_ARCH "ARM" CACHE STRING "" FORCE)
@@ -46,6 +58,8 @@ add_subdirectory("${LLAMA_CPP_DIR}" llama_cpp_engine_build EXCLUDE_FROM_ALL)
 add_library(a36_test_runner SHARED
     a36_test_runner_jni.cpp
 )
+target_compile_definitions(a36_test_runner PRIVATE
+    GGML_ARM_Q8_0_DOTPROD_UNROLL=${GGML_ARM_Q8_0_DOTPROD_UNROLL})
 
 target_include_directories(a36_test_runner PRIVATE
     "${LLAMA_CPP_DIR}/include"
