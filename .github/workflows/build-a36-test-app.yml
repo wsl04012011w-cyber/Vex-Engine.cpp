@@ -154,6 +154,7 @@ jobs:
       NDK_VERSION: "27.3.13750724"
       CMAKE_VERSION: "3.31.6"
       VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
+      VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
