@@ -26,8 +26,11 @@ if (DEFINED ANDROID_ABI)
     if (ANDROID_ABI STREQUAL "arm64-v8a")
         set(GGML_SYSTEM_ARCH "ARM" CACHE STRING "" FORCE)
         set(GGML_CPU_ARM_ARCH "armv8.2-a+fp16+dotprod" CACHE STRING "" FORCE)
-        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -mtune=cortex-a78")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -mtune=cortex-a78")
+        # Keep the engine optimized for decode throughput while allowing the linker to
+        # discard unused llama.cpp code from the final JNI shared object.
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -mtune=cortex-a78 -ffunction-sections -fdata-sections")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -mtune=cortex-a78 -ffunction-sections -fdata-sections")
+        add_link_options("-Wl,--gc-sections" "-Wl,--icf=safe")
     elseif (ANDROID_ABI STREQUAL "x86_64")
         set(GGML_SYSTEM_ARCH "x86" CACHE STRING "" FORCE)
     endif()

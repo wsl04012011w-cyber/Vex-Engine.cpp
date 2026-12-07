@@ -105,9 +105,9 @@ jobs:
           READELF="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           OBJDUMP="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
           "${READELF}" -h llama.cpp/build-android-arm64-a36-release/bin/test-arm64-a36-kernels | grep -q "AArch64"
-          SDOT_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bsdot\b|\budot\b" || true)"
-          FMLA_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bfmla\b|\bfcvtl\b" || true)"
-          I8MM_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\bsmmla\b|\busmmla\b" || true)"
+          SDOT_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsdot\\b|\\budot\\b" || true)"
+          FMLA_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bfmla\\b|\\bfcvtl\\b" || true)"
+          I8MM_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsmmla\\b|\\busmmla\\b" || true)"
           echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} SMMLA=${I8MM_COUNT}"
           test "${SDOT_COUNT}" -gt 0
           test "${FMLA_COUNT}" -gt 0
@@ -122,7 +122,7 @@ jobs:
             llama.cpp/scripts/bench-galaxy-a36.sh
 
   android-test-app:
-    name: Build Android Test Runner APK (arm64-v8a)
+    name: Build Android Test Runner Release APK (arm64-v8a)
     runs-on: ubuntu-24.04
     needs: [engine-host-tests, engine-android-arm64]
     env:
@@ -151,13 +151,20 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:testDebugUnitTest --no-daemon -PtargetAbis=arm64-v8a
 
-      - name: Build Galaxy A36 Test Runner Debug APK
+      - name: Build Optimized Release APK (arm64-v8a)
         run: |
-          ./gradlew :app:assembleDebug --no-daemon -PtargetAbis=arm64-v8a
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep "lib/arm64-v8a/liba36_test_runner.so"
+          ./gradlew :app:assembleRelease --no-daemon -PtargetAbis=arm64-v8a
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -s "${APK}"
+          unzip -l "${APK}" | grep "lib/arm64-v8a/liba36_test_runner.so"
+          echo "Release APK size:"
+          du -h "${APK}"
+          echo "Release APK SHA256:"
+          sha256sum "${APK}"
 
-      - name: Upload Installable APK Artifact
+      - name: Upload Installable Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: llama-engine-a36-test-runner-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: vex-engine-a36-release-arm64
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
