@@ -43,8 +43,20 @@ if (NOT "${_q8_experiment}" STREQUAL "ON" AND
     message(FATAL_ERROR "VEX_Q8_EXPERIMENT must be ON or OFF")
 endif()
 set(GGML_ARM_Q8_0_DOTPROD_EXPERIMENT "${_q8_experiment}" CACHE BOOL "" FORCE)
+
+# The experiment must execute the generic ARM Q8_0 DotProd kernel, not a packed
+# weight backend that can intercept MUL_MAT before ggml_vec_dot_q8_0_q8_0.
+# Keep both optimized extra-buffer backends enabled in the KleidiAI control build.
+if (_q8_experiment STREQUAL "ON")
+    set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
+    set(GGML_CPU_REPACK OFF CACHE BOOL "" FORCE)
+    message(STATUS "Vex Q8_0 experiment: disabling CPU_KLEIDIAI and CPU_REPACK to isolate ARM DotProd")
+else()
+    message(STATUS "Vex Q8_0 control: CPU_KLEIDIAI and CPU_REPACK enabled")
+endif()
 message(STATUS "Vex Engine Q8_0 DotProd unroll variant: ${GGML_ARM_Q8_0_DOTPROD_UNROLL}")
 message(STATUS "Vex Engine Q8_0 NEON experiment override: ${GGML_ARM_Q8_0_DOTPROD_EXPERIMENT}")
+message(STATUS "Vex Engine CPU extra backends: KleidiAI=${GGML_CPU_KLEIDIAI}; Repack=${GGML_CPU_REPACK}")
 
 if (DEFINED ANDROID_ABI)
     if (ANDROID_ABI STREQUAL "arm64-v8a")
