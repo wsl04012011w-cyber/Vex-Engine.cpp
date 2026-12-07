@@ -268,6 +268,7 @@ private fun IsaCapabilitiesCard(info: HardwareTelemetry) {
         IsaBadge("NEON", info.hasNeon)
         IsaBadge("FP16", info.hasFp16)
         IsaBadge("DotProd", info.hasDotProd)
+        IsaBadge("KleidiAI", info.hasKleidiai)
         IsaBadge("I8MM", info.hasI8mm)
         IsaBadge("SVE", info.hasSve)
         IsaBadge("SME", info.hasSme)

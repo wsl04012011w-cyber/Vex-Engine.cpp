@@ -108,10 +108,13 @@ jobs:
           SDOT_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsdot\\b|\\budot\\b" || true)"
           FMLA_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bfmla\\b|\\bfcvtl\\b" || true)"
           I8MM_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsmmla\\b|\\busmmla\\b" || true)"
-          echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} SMMLA=${I8MM_COUNT}"
+          KLEIDIAI_MARKER="$(strings llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -c "kleidiai: primary q8 kernel feature" || true)"
+          echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} optional-I8MM=${I8MM_COUNT} KleidiAI-Q8-marker=${KLEIDIAI_MARKER}"
           test "${SDOT_COUNT}" -gt 0
           test "${FMLA_COUNT}" -gt 0
-          test "${I8MM_COUNT}" -eq 0
+          # KleidiAI bundles I8MM-specialized functions behind runtime CPU-feature dispatch.
+          # Presence in the binary is valid; unsupported devices never select those kernels.
+          test "${KLEIDIAI_MARKER}" -gt 0
 
       - name: Upload Engine Binary Artifacts
         uses: actions/upload-artifact@v4

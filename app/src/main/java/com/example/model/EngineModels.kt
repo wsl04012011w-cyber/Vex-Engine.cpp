@@ -39,6 +39,7 @@ data class HardwareTelemetry(
   val ggmlTotalBytes: Long,
   val cores: List<CoreInfo>,
   val thermals: List<ThermalZoneInfo>,
+  val hasKleidiai: Boolean = false,
 )
 
 data class KernelTestCaseResult(
@@ -165,6 +166,7 @@ object EngineJsonParser {
       ggmlTotalBytes = obj.optLong("ggmlTotalBytes", 0L),
       cores = cores,
       thermals = thermals,
+      hasKleidiai = obj.optBoolean("hasKleidiai", false),
     )
   }
 
