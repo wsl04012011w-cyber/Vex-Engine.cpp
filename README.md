@@ -24,16 +24,19 @@ Pushes nas branches main, master e import/** também acionam o workflow quando o
 
 ## Variantes do kernel Q8_0 (decode)
 
-A CI gera três APKs independentes para comparação do loop ARM NEON + DotProd usado no caminho Q8_0 × Q8_0:
+A CI gera quatro APKs de controle/comparação:
+- `vex-engine-a36-q8-kleidiai-control-arm64`: mantém o dispatch Q8_0 do KleidiAI habilitado.
 - `vex-engine-a36-q8-unroll-2x-arm64`
 - `vex-engine-a36-q8-unroll-4x-arm64`
 - `vex-engine-a36-q8-unroll-8x-arm64`
 
-O fator controla quantos blocos de 32 valores são processados por iteração e quantos acumuladores independentes são mantidos. O valor 4x continua sendo o padrão para builds locais; a CI seleciona cada variante por `VEX_Q8_UNROLL=2|4|8`. O valor usado também aparece no JSON do benchmark GGUF como `q8DotprodUnroll`.
+Os APKs 2x/4x/8x contornam **somente o dispatch KleidiAI para pesos Q8_0** na operação GEMV/MUL_MAT, forçando o caminho `ggml_vec_dot_q8_0_q8_0` que contém a variante selecionada. O dispatch KleidiAI para os outros tipos, incluindo Q4 e Q6_K, permanece ativo. O APK de controle mantém o dispatch Q8_0 do KleidiAI. Assim é possível comparar a implementação existente contra as variantes experimentais, sem confundir geração de código com execução efetiva.
 
-Para comparar no Galaxy A36, instale e teste cada APK separadamente usando o mesmo GGUF Q8_0, afinidade P-core, batch/ubatch, repack e KV cache. Primeiro compare 2T, 3T e 4T no APK 4x; depois fixe a melhor configuração de threads e compare 2x, 4x e 8x. Faça pelo menos três rodadas por variante, alternando a ordem (2x, 4x, 8x; depois 8x, 4x, 2x) para reduzir viés térmico. Compare a mediana de **Decode tok/s**, não a melhor rodada isolada. Não mude para Q4: o objetivo desta comparação é manter os pesos Q8_0.
+O fator controla quantos blocos de 32 valores são processados por iteração e quantos acumuladores independentes são mantidos. O valor 4x continua sendo o padrão local; a CI define `VEX_Q8_UNROLL=2|4|8` e `VEX_Q8_EXPERIMENT=ON|OFF`. O benchmark GGUF identifica o fator como `q8DotprodUnroll` e informa se KleidiAI foi contornado em `q8KleidiaiBypassed`.
 
-O loop 8x usa maior pressão de registradores; ele é experimental e não será promovido a padrão sem ganho repetível e sem perda de estabilidade. O kernel I8MM `nrc == 2` e o dispatch KleidiAI permanecem inalterados.
+Para comparar no Galaxy A36, instale e teste cada APK separadamente usando o mesmo GGUF Q8_0, afinidade P-core, batch/ubatch, repack e KV cache. Primeiro compare 2T, 3T e 4T no APK 4x experimental; depois fixe a melhor configuração de threads e compare o controle KleidiAI contra 2x, 4x e 8x. Faça pelo menos três rodadas por variante, alternando a ordem para reduzir viés térmico. Compare a mediana de **Decode tok/s**, não a melhor rodada isolada. Não mude para Q4: o objetivo é manter os pesos Q8_0.
+
+O loop 8x usa maior pressão de registradores; ele é experimental e não será promovido a padrão sem ganho repetível e sem perda de estabilidade. O caminho I8MM `nrc == 2` não é alterado.
 
 ## Benchmark no aparelho
 

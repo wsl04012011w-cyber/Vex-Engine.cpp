@@ -76,6 +76,7 @@ jobs:
       NDK_VERSION: "27.3.13750724"
       CMAKE_VERSION: "3.31.6"
       VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
+      VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -126,12 +127,28 @@ jobs:
             llama.cpp/scripts/bench-galaxy-a36.sh
 
   android-test-app:
-    name: Build Android Test Runner Release APK (Q8_0 unroll ${{ matrix.q8_unroll }}x)
+    name: Build Android Test Runner Release APK (${{ matrix.artifact_label }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        q8_unroll: [2, 4, 8]
+        include:
+          - q8_unroll: 4
+            q8_experiment: "OFF"
+            artifact_name: vex-engine-a36-q8-kleidiai-control-arm64
+            artifact_label: KleidiAI Q8_0 control
+          - q8_unroll: 2
+            q8_experiment: "ON"
+            artifact_name: vex-engine-a36-q8-unroll-2x-arm64
+            artifact_label: Q8_0 DotProd unroll 2x
+          - q8_unroll: 4
+            q8_experiment: "ON"
+            artifact_name: vex-engine-a36-q8-unroll-4x-arm64
+            artifact_label: Q8_0 DotProd unroll 4x
+          - q8_unroll: 8
+            q8_experiment: "ON"
+            artifact_name: vex-engine-a36-q8-unroll-8x-arm64
+            artifact_label: Q8_0 DotProd unroll 8x
     needs: [engine-host-tests, engine-android-arm64]
     env:
       NDK_VERSION: "27.3.13750724"
@@ -162,7 +179,7 @@ jobs:
 
       - name: Build Optimized Release APK (arm64-v8a)
         run: |
-          echo "Building Q8_0 DotProd unroll=${VEX_Q8_UNROLL}x"
+          echo "Building Q8_0 DotProd unroll=${VEX_Q8_UNROLL}x; KleidiAI Q8_0 bypass=${VEX_Q8_EXPERIMENT}"
           ./gradlew :app:assembleRelease --no-daemon -PtargetAbis=arm64-v8a
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
@@ -177,6 +194,6 @@ jobs:
       - name: Upload Installable Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: vex-engine-a36-q8-unroll-${{ matrix.q8_unroll }}x-arm64
+          name: ${{ matrix.artifact_name }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

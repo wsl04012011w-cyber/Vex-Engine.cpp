@@ -1194,7 +1194,13 @@ ggml_kleidiai_kernels * ggml_kleidiai_select_kernels(cpu_feature cpu_features, c
                     }
                 }
             } else {
+#if defined(GGML_ARM_Q8_0_DOTPROD_EXPERIMENT)
+                // Let Q8_0 weight GEMV fall back to ggml_vec_dot_q8_0_q8_0 so
+                // the selected 2x/4x/8x NEON DotProd kernel is actually exercised.
+                // Other KleidiAI types and Q6_K dispatch remain unchanged.
+#else
                 try_table(gemm_gemv_kernels_q8);
+#endif
             }
         } else if (tensor->src[0]->type == GGML_TYPE_F32) {
             try_table(ggml_kleidiai_kernels_f32);

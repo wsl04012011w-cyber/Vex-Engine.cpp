@@ -32,7 +32,16 @@ if (NOT "${_q8_unroll}" MATCHES "^(2|4|8)$")
     message(FATAL_ERROR "VEX_Q8_UNROLL must be 2, 4, or 8")
 endif()
 set(GGML_ARM_Q8_0_DOTPROD_UNROLL "${_q8_unroll}" CACHE STRING "" FORCE)
+set(_q8_experiment "$ENV{VEX_Q8_EXPERIMENT}")
+if ("${_q8_experiment}" STREQUAL "")
+    set(_q8_experiment "ON")
+endif()
+if (NOT "${_q8_experiment}" MATCHES "^(ON|OFF)$")
+    message(FATAL_ERROR "VEX_Q8_EXPERIMENT must be ON or OFF")
+endif()
+set(GGML_ARM_Q8_0_DOTPROD_EXPERIMENT "${_q8_experiment}" CACHE BOOL "" FORCE)
 message(STATUS "Vex Engine Q8_0 DotProd unroll variant: ${GGML_ARM_Q8_0_DOTPROD_UNROLL}")
+message(STATUS "Vex Engine Q8_0 NEON experiment override: ${GGML_ARM_Q8_0_DOTPROD_EXPERIMENT}")
 
 if (DEFINED ANDROID_ABI)
     if (ANDROID_ABI STREQUAL "arm64-v8a")
@@ -60,6 +69,11 @@ add_library(a36_test_runner SHARED
 )
 target_compile_definitions(a36_test_runner PRIVATE
     GGML_ARM_Q8_0_DOTPROD_UNROLL=${GGML_ARM_Q8_0_DOTPROD_UNROLL})
+if (GGML_ARM_Q8_0_DOTPROD_EXPERIMENT)
+    target_compile_definitions(a36_test_runner PRIVATE GGML_ARM_Q8_0_DOTPROD_EXPERIMENT=1)
+else()
+    target_compile_definitions(a36_test_runner PRIVATE GGML_ARM_Q8_0_DOTPROD_EXPERIMENT=0)
+endif()
 
 target_include_directories(a36_test_runner PRIVATE
     "${LLAMA_CPP_DIR}/include"

@@ -910,7 +910,11 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
 #ifndef GGML_ARM_Q8_0_DOTPROD_UNROLL
 #define GGML_ARM_Q8_0_DOTPROD_UNROLL 4
 #endif
-    LOGI("Q8_0 DotProd unroll variant=%d", GGML_ARM_Q8_0_DOTPROD_UNROLL);
+#ifndef GGML_ARM_Q8_0_DOTPROD_EXPERIMENT
+#define GGML_ARM_Q8_0_DOTPROD_EXPERIMENT 0
+#endif
+    LOGI("Q8_0 DotProd unroll=%d; KleidiAI Q8_0 bypass=%d",
+         GGML_ARM_Q8_0_DOTPROD_UNROLL, GGML_ARM_Q8_0_DOTPROD_EXPERIMENT);
 
     if (fd < 0) {
         return env->NewStringUTF("{\"ok\":false,\"error\":\"File descriptor GGUF invalido.\"}");
@@ -1031,6 +1035,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
 
     out << "{\"ok\":" << (ok ? "true" : "false")
         << ",\"q8DotprodUnroll\":" << GGML_ARM_Q8_0_DOTPROD_UNROLL
+        << ",\"q8KleidiaiBypassed\":" << (GGML_ARM_Q8_0_DOTPROD_EXPERIMENT ? "true" : "false")
         << ",\"loadMs\":" << load_ms
         << ",\"ppTokPerSec\":" << pp_tok_s
         << ",\"tgTokPerSec\":" << tg_tok_s
