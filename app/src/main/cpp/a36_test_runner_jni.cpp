@@ -718,6 +718,26 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeGetHardwareTelemetry(JNIEn
     oss << "\"hasNeon\":" << (ggml_cpu_has_neon() ? "true" : "false") << ",";
     oss << "\"hasFp16\":" << (ggml_cpu_has_fp16_va() ? "true" : "false") << ",";
     oss << "\"hasDotProd\":" << (ggml_cpu_has_dotprod() ? "true" : "false") << ",";
+
+    // Report whether the CPU backend was built with KleidiAI kernels. This is useful to
+    // distinguish a real optimized build from a plain DotProd build in device diagnostics.
+    bool has_kleidiai = false;
+    if (ggml_backend_reg_t cpu_reg = ggml_backend_cpu_reg()) {
+        auto get_features = reinterpret_cast<ggml_backend_get_features_t>(
+            ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_get_features"));
+        if (get_features) {
+            if (const struct ggml_backend_feature * features = get_features(cpu_reg)) {
+                for (const struct ggml_backend_feature * feature = features; feature->name; ++feature) {
+                    if (std::strcmp(feature->name, "KLEIDIAI") == 0 &&
+                        feature->value && std::strcmp(feature->value, "1") == 0) {
+                        has_kleidiai = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    oss << "\"hasKleidiai\":" << (has_kleidiai ? "true" : "false") << ",";
     oss << "\"hasI8mm\":" << (ggml_cpu_has_matmul_int8() ? "true" : "false") << ",";
     oss << "\"hasSve\":" << (ggml_cpu_has_sve() ? "true" : "false") << ",";
     oss << "\"sveLen\":" << ggml_cpu_get_sve_cnt() << ",";

@@ -104,7 +104,7 @@
             "GGML_NATIVE": "OFF",
             "GGML_CPU_ARM_ARCH": "armv8.2-a+fp16+dotprod",
             "GGML_CPU_REPACK": "ON",
-            "GGML_CPU_KLEIDIAI": "OFF",
+            "GGML_CPU_KLEIDIAI": "ON",
             "GGML_OPENMP": "OFF",
             "GGML_VULKAN": "OFF",
             "GGML_OPENCL": "OFF",

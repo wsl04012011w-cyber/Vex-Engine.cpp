@@ -157,6 +157,8 @@ jobs:
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
           unzip -l "${APK}" | grep "lib/arm64-v8a/liba36_test_runner.so"
+          unzip -p "${APK}" lib/arm64-v8a/liba36_test_runner.so | strings | grep -q "kleidiai: primary q8 kernel feature"
+          echo "Verified KleidiAI Q8 runtime dispatch code in JNI binary"
           echo "Release APK size:"
           du -h "${APK}"
           echo "Release APK SHA256:"
