@@ -185,8 +185,17 @@ jobs:
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
           unzip -l "${APK}" | grep "lib/arm64-v8a/liba36_test_runner.so"
-          unzip -p "${APK}" lib/arm64-v8a/liba36_test_runner.so | strings | grep -q "kleidiai: primary q8 kernel feature"
-          echo "Verified KleidiAI Q8 runtime dispatch code in JNI binary"
+          unzip -p "${APK}" lib/arm64-v8a/liba36_test_runner.so > /tmp/liba36_test_runner.so
+          if [ "${VEX_Q8_EXPERIMENT}" = "ON" ]; then
+            if strings /tmp/liba36_test_runner.so | grep -q "kleidiai: primary q8 kernel feature"; then
+              echo "::error::Experimental DotProd APK unexpectedly contains the KleidiAI Q8 dispatch path"
+              exit 1
+            fi
+            echo "Verified isolated ARM DotProd build (KleidiAI dispatch absent)"
+          else
+            strings /tmp/liba36_test_runner.so | grep -q "kleidiai: primary q8 kernel feature"
+            echo "Verified KleidiAI Q8 runtime dispatch code in control APK"
+          fi
           echo "Release APK size:"
           du -h "${APK}"
           echo "Release APK SHA256:"
