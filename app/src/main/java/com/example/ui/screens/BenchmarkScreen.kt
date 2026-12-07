@@ -273,6 +273,18 @@ private fun GgufBenchCard(
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         FilterChip(
+          selected = cfg.threads == 2,
+          onClick = { onToggleThreads(2) },
+          label = { Text("2T") },
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("gguf_threads_2"),
+        )
+        FilterChip(
+          selected = cfg.threads == 3,
+          onClick = { onToggleThreads(3) },
+          label = { Text("3T") },
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("gguf_threads_3"),
+        )
+        FilterChip(
           selected = cfg.threads == 4,
           onClick = { onToggleThreads(4) },
           label = { Text("4T P-cores") },

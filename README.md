@@ -31,7 +31,7 @@ A CI gera três APKs independentes para comparação do loop ARM NEON + DotProd 
 
 O fator controla quantos blocos de 32 valores são processados por iteração e quantos acumuladores independentes são mantidos. O valor 4x continua sendo o padrão para builds locais; a CI seleciona cada variante por `VEX_Q8_UNROLL=2|4|8`. O valor usado também aparece no JSON do benchmark GGUF como `q8DotprodUnroll`.
 
-Para comparar no Galaxy A36, instale e teste cada APK separadamente usando o mesmo GGUF Q8_0, 4 threads, afinidade P-core, batch/ubatch, repack e KV cache. Faça pelo menos três rodadas por variante, alternando a ordem (2x, 4x, 8x; depois 8x, 4x, 2x) para reduzir viés térmico. Compare a mediana de **Decode tok/s**, não a melhor rodada isolada. Não mude para Q4: o objetivo desta comparação é manter os pesos Q8_0.
+Para comparar no Galaxy A36, instale e teste cada APK separadamente usando o mesmo GGUF Q8_0, afinidade P-core, batch/ubatch, repack e KV cache. Primeiro compare 2T, 3T e 4T no APK 4x; depois fixe a melhor configuração de threads e compare 2x, 4x e 8x. Faça pelo menos três rodadas por variante, alternando a ordem (2x, 4x, 8x; depois 8x, 4x, 2x) para reduzir viés térmico. Compare a mediana de **Decode tok/s**, não a melhor rodada isolada. Não mude para Q4: o objetivo desta comparação é manter os pesos Q8_0.
 
 O loop 8x usa maior pressão de registradores; ele é experimental e não será promovido a padrão sem ganho repetível e sem perda de estabilidade. O kernel I8MM `nrc == 2` e o dispatch KleidiAI permanecem inalterados.
 
