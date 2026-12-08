@@ -151,12 +151,18 @@ jobs:
       - name: Run Android Unit & ViewModel Tests
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon -PtargetAbis=arm64-v8a
+          ${helper.replaceAll("
+","
+          ")}
+          run_gradle_with_429_retry :app:testDebugUnitTest
 
       - name: Build Optimized Release APK (arm64-v8a)
         run: |
           echo "Building Q8_0 with KleidiAI enabled (experimental bypass OFF)"
-          ./gradlew :app:assembleRelease --no-daemon -PtargetAbis=arm64-v8a
+          ${helper.replaceAll("
+","
+          ")}
+          run_gradle_with_429_retry :app:assembleRelease
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
           unzip -l "${APK}" | grep "lib/arm64-v8a/liba36_test_runner.so"
