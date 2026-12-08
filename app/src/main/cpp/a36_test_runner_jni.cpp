@@ -20,6 +20,10 @@
 #include <string>
 #include <vector>
 
+#ifndef VEX_GGML_POLL
+#define VEX_GGML_POLL 50
+#endif
+
 #define LOG_TAG "A36TestRunner"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
@@ -178,7 +182,7 @@ void run_graph_with_plan(ggml_cgraph * gf, int n_threads, ggml_threadpool_t pool
 ggml_threadpool_params build_a36_threadpool_params(int n_threads, bool pin_p_cores) {
     struct ggml_threadpool_params tpp = ggml_threadpool_params_default(n_threads);
     tpp.prio = GGML_SCHED_PRIO_MEDIUM;
-    tpp.poll = 50;
+    tpp.poll = VEX_GGML_POLL;
 #if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__)
     if (pin_p_cores) {
         const ggml_arm_topo_info_t topo = ggml_arm_get_topo_info();
@@ -1036,6 +1040,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     out << "{\"ok\":" << (ok ? "true" : "false")
         << ",\"q8DotprodUnroll\":" << GGML_ARM_Q8_0_DOTPROD_UNROLL
         << ",\"q8KleidiaiBypassed\":" << (GGML_ARM_Q8_0_DOTPROD_EXPERIMENT ? "true" : "false")
+        << ",\"threadpoolPoll\":" << VEX_GGML_POLL
         << ",\"loadMs\":" << load_ms
         << ",\"ppTokPerSec\":" << pp_tok_s
         << ",\"tgTokPerSec\":" << tg_tok_s
