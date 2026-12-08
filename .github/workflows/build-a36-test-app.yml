@@ -77,7 +77,6 @@ jobs:
       CMAKE_VERSION: "3.31.6"
       VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
       VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
-      VEX_GGML_POLL: ${{ matrix.q8_poll }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -175,6 +174,7 @@ jobs:
       CMAKE_VERSION: "3.31.6"
       VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
       VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
+      VEX_GGML_POLL: ${{ matrix.q8_poll }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
