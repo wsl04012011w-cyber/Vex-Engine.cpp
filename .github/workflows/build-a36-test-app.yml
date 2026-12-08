@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}-${{ github.run_id }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -75,8 +75,6 @@ jobs:
     env:
       NDK_VERSION: "27.3.13750724"
       CMAKE_VERSION: "3.31.6"
-      VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
-      VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -109,52 +107,29 @@ jobs:
           "${READELF}" -h llama.cpp/build-android-arm64-a36-release/bin/test-arm64-a36-kernels | grep -q "AArch64"
           SDOT_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsdot\\b|\\budot\\b" || true)"
           FMLA_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bfmla\\b|\\bfcvtl\\b" || true)"
-          I8MM_COUNT="$("${OBJDUMP}" -d llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -cE "\\bsmmla\\b|\\busmmla\\b" || true)"
           KLEIDIAI_MARKER="$(strings llama.cpp/build-android-arm64-a36-release/bin/libggml-cpu.so | grep -c "kleidiai: primary q8 kernel feature" || true)"
-          echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} optional-I8MM=${I8MM_COUNT} KleidiAI-Q8-marker=${KLEIDIAI_MARKER}"
+          echo "SDOT/UDOT=${SDOT_COUNT} FMLA/FCVTL=${FMLA_COUNT} KleidiAI-Q8-marker=${KLEIDIAI_MARKER}"
           test "${SDOT_COUNT}" -gt 0
           test "${FMLA_COUNT}" -gt 0
-          # KleidiAI bundles I8MM-specialized functions behind runtime CPU-feature dispatch.
-          # Presence in the binary is valid; unsupported devices never select those kernels.
           test "${KLEIDIAI_MARKER}" -gt 0
 
       - name: Upload Engine Binary Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: llama-cpp-engine-arm64-a36
+          name: vex-engine-a36-kleidiai-engine-arm64
           path: |
             llama.cpp/build-android-arm64-a36-release/bin/
             llama.cpp/scripts/bench-galaxy-a36.sh
 
   android-test-app:
-    name: Build Android Test Runner Release APK (${{ matrix.artifact_label }})
+    name: Build Android Test Runner Release APK (KleidiAI Q8_0)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - q8_unroll: 4
-            q8_experiment: "OFF"
-            artifact_name: vex-engine-a36-q8-kleidiai-control-arm64
-            artifact_label: KleidiAI Q8_0 control
-          - q8_unroll: 2
-            q8_experiment: "ON"
-            artifact_name: vex-engine-a36-q8-unroll-2x-arm64
-            artifact_label: Q8_0 DotProd unroll 2x
-          - q8_unroll: 4
-            q8_experiment: "ON"
-            artifact_name: vex-engine-a36-q8-unroll-4x-arm64
-            artifact_label: Q8_0 DotProd unroll 4x
-          - q8_unroll: 8
-            q8_experiment: "ON"
-            artifact_name: vex-engine-a36-q8-unroll-8x-arm64
-            artifact_label: Q8_0 DotProd unroll 8x
     needs: [engine-host-tests, engine-android-arm64]
     env:
       NDK_VERSION: "27.3.13750724"
       CMAKE_VERSION: "3.31.6"
-      VEX_Q8_UNROLL: ${{ matrix.q8_unroll }}
-      VEX_Q8_EXPERIMENT: ${{ matrix.q8_experiment }}
+      VEX_Q8_UNROLL: "4"
+      VEX_Q8_EXPERIMENT: "OFF"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -180,7 +155,7 @@ jobs:
 
       - name: Build Optimized Release APK (arm64-v8a)
         run: |
-          echo "Building Q8_0 DotProd unroll=${VEX_Q8_UNROLL}x; KleidiAI Q8_0 bypass=${VEX_Q8_EXPERIMENT}"
+          echo "Building Q8_0 with KleidiAI enabled (experimental bypass OFF)"
           ./gradlew :app:assembleRelease --no-daemon -PtargetAbis=arm64-v8a
           APK="app/build/outputs/apk/release/app-release.apk"
           test -s "${APK}"
@@ -195,6 +170,6 @@ jobs:
       - name: Upload Installable Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
+          name: vex-engine-a36-q8-kleidiai-best-arm64
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
