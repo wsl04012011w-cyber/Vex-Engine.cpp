@@ -153,21 +153,6 @@ jobs:
             q8_poll: 50
             artifact_name: vex-engine-a36-q8-kleidiai-control-arm64
             artifact_label: KleidiAI poll 50 control
-          - q8_unroll: 2
-            q8_experiment: "ON"
-            q8_poll: 50
-            artifact_name: vex-engine-a36-q8-unroll-2x-arm64
-            artifact_label: Q8_0 DotProd unroll 2x
-          - q8_unroll: 4
-            q8_experiment: "ON"
-            q8_poll: 50
-            artifact_name: vex-engine-a36-q8-unroll-4x-arm64
-            artifact_label: Q8_0 DotProd unroll 4x
-          - q8_unroll: 8
-            q8_experiment: "ON"
-            q8_poll: 50
-            artifact_name: vex-engine-a36-q8-unroll-8x-arm64
-            artifact_label: Q8_0 DotProd unroll 8x
     needs: [engine-host-tests, engine-android-arm64]
     env:
       NDK_VERSION: "27.3.13750724"
