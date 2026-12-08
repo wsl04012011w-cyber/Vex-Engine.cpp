@@ -44,6 +44,19 @@ if (NOT "${_q8_experiment}" STREQUAL "ON" AND
 endif()
 set(GGML_ARM_Q8_0_DOTPROD_EXPERIMENT "${_q8_experiment}" CACHE BOOL "" FORCE)
 
+# Runtime benchmark variants for ggml worker busy-poll duration.
+# 0 disables active polling; higher values trade wake latency for CPU residency.
+set(_threadpool_poll "$ENV{VEX_GGML_POLL}")
+if ("${_threadpool_poll}" STREQUAL "")
+    set(_threadpool_poll "50")
+endif()
+if (NOT "${_threadpool_poll}" STREQUAL "0" AND
+    NOT "${_threadpool_poll}" STREQUAL "1" AND
+    NOT "${_threadpool_poll}" STREQUAL "4" AND
+    NOT "${_threadpool_poll}" STREQUAL "50")
+    message(FATAL_ERROR "VEX_GGML_POLL must be 0, 1, 4, or 50")
+endif()
+
 # The experiment must execute the generic ARM Q8_0 DotProd kernel, not a packed
 # weight backend that can intercept MUL_MAT before ggml_vec_dot_q8_0_q8_0.
 # Keep both optimized extra-buffer backends enabled in the KleidiAI control build.
@@ -83,7 +96,8 @@ add_library(a36_test_runner SHARED
     a36_test_runner_jni.cpp
 )
 target_compile_definitions(a36_test_runner PRIVATE
-    GGML_ARM_Q8_0_DOTPROD_UNROLL=${GGML_ARM_Q8_0_DOTPROD_UNROLL})
+    GGML_ARM_Q8_0_DOTPROD_UNROLL=${GGML_ARM_Q8_0_DOTPROD_UNROLL}
+    VEX_GGML_POLL=${_threadpool_poll})
 if (GGML_ARM_Q8_0_DOTPROD_EXPERIMENT)
     target_compile_definitions(a36_test_runner PRIVATE GGML_ARM_Q8_0_DOTPROD_EXPERIMENT=1)
 else()
