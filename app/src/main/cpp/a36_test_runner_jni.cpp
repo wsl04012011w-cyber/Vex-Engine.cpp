@@ -979,6 +979,9 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     double tg_tok_s = 0.0;
     bool ok = true;
     std::string err_msg;
+    std::vector<double> token_latencies_ms;
+    double mean_ms = 0.0, median_ms = 0.0, p95_ms = 0.0;
+    double min_ms = 0.0, max_ms = 0.0, stddev_ms = 0.0, cv_percent = 0.0;
 
     try {
         const llama_vocab * vocab = llama_model_get_vocab(model);
@@ -1004,7 +1007,6 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         const double pp_sec = std::chrono::duration<double>(t_pp1 - t_pp0).count();
         pp_tok_s = pp / std::max(pp_sec, 1e-6);
 
-        std::vector<double> token_latencies_ms;
         token_latencies_ms.reserve(static_cast<size_t>(tg));
         const auto t_tg0 = std::chrono::steady_clock::now();
         for (int i = 0; i < tg; ++i) {
@@ -1025,17 +1027,17 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         tg_tok_s = tg / std::max(tg_sec, 1e-6);
         std::vector<double> sorted_latencies = token_latencies_ms;
         std::sort(sorted_latencies.begin(), sorted_latencies.end());
-        const double mean_ms = std::accumulate(token_latencies_ms.begin(), token_latencies_ms.end(), 0.0) / std::max<size_t>(1, token_latencies_ms.size());
+        mean_ms = std::accumulate(token_latencies_ms.begin(), token_latencies_ms.end(), 0.0) / std::max<size_t>(1, token_latencies_ms.size());
         double variance_ms2 = 0.0;
         for (double sample : token_latencies_ms) { const double d = sample-mean_ms; variance_ms2 += d*d; }
         variance_ms2 /= std::max<size_t>(1, token_latencies_ms.size());
-        const double stddev_ms = std::sqrt(variance_ms2);
-        const double median_ms = sorted_latencies.empty() ? 0.0 : (sorted_latencies.size()%2==0 ? (sorted_latencies[sorted_latencies.size()/2-1]+sorted_latencies[sorted_latencies.size()/2])/2.0 : sorted_latencies[sorted_latencies.size()/2]);
+        stddev_ms = std::sqrt(variance_ms2);
+        median_ms = sorted_latencies.empty() ? 0.0 : (sorted_latencies.size()%2==0 ? (sorted_latencies[sorted_latencies.size()/2-1]+sorted_latencies[sorted_latencies.size()/2])/2.0 : sorted_latencies[sorted_latencies.size()/2]);
         const size_t p95_index = sorted_latencies.empty() ? 0 : std::min(sorted_latencies.size()-1, static_cast<size_t>(std::ceil(sorted_latencies.size()*0.95))-1);
-        const double p95_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies[p95_index];
-        const double min_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies.front();
-        const double max_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies.back();
-        const double cv_percent = mean_ms > 0.0 ? stddev_ms/mean_ms*100.0 : 0.0;
+        p95_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies[p95_index];
+        min_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies.front();
+        max_ms = sorted_latencies.empty() ? 0.0 : sorted_latencies.back();
+        cv_percent = mean_ms > 0.0 ? stddev_ms/mean_ms*100.0 : 0.0;
     } catch (const std::exception & e) {
         ok = false;
         err_msg = e.what();
