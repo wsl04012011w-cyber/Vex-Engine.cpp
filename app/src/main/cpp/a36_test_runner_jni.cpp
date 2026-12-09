@@ -1021,6 +1021,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     double pp_tok_s = 0.0;
     double tg_tok_s = 0.0;
     double pp_cold_tok_s = 0.0;
+    double pp_untiled_tok_s = 0.0;
     double tg_median_tok_s = 0.0;
     bool ok = true;
     std::string err_msg;
@@ -1061,12 +1062,36 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, wg.batch) == 0, "Warmup decode llama_process failed");
         }
 
-        llama_memory_clear(llama_get_memory(ctx), false);
-        const auto t_pp0 = std::chrono::steady_clock::now();
-        expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Prefill llama_process failed");
-        const auto t_pp1 = std::chrono::steady_clock::now();
-        const double pp_sec = std::chrono::duration<double>(t_pp1 - t_pp0).count();
-        pp_tok_s = pp / std::max(pp_sec, 1e-6);
+        auto timed_prefill = [&]() {
+            llama_memory_clear(llama_get_memory(ctx), false);
+            const auto t_pp0 = std::chrono::steady_clock::now();
+            expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Prefill llama_process failed");
+            const auto t_pp1 = std::chrono::steady_clock::now();
+            return pp / std::max(std::chrono::duration<double>(t_pp1 - t_pp0).count(), 1e-6);
+        };
+
+        // A/B the KleidiAI prefill GEMM cache blocking (GGML_KLEIDIAI_GEMM_RHS_KB=0 restores the
+        // previous column split) in interleaved order; best of two runs each. The variable is
+        // only changed between graph runs, while the worker threads are idle.
+        const char * prev_rhs_kb = std::getenv("GGML_KLEIDIAI_GEMM_RHS_KB");
+        const std::string saved_rhs_kb = prev_rhs_kb ? prev_rhs_kb : "";
+        auto restore_rhs_kb = [&]() {
+            if (prev_rhs_kb) {
+                setenv("GGML_KLEIDIAI_GEMM_RHS_KB", saved_rhs_kb.c_str(), 1);
+            } else {
+                unsetenv("GGML_KLEIDIAI_GEMM_RHS_KB");
+            }
+        };
+        for (int rep = 0; rep < 2; ++rep) {
+            restore_rhs_kb();
+            pp_tok_s = std::max(pp_tok_s, timed_prefill());
+            setenv("GGML_KLEIDIAI_GEMM_RHS_KB", "0", 1);
+            pp_untiled_tok_s = std::max(pp_untiled_tok_s, timed_prefill());
+        }
+        restore_rhs_kb();
+
+        // decode continues from a freshly prefilled KV cache
+        timed_prefill();
 
         std::vector<double> tok_sec;
         tok_sec.reserve(tg);
@@ -1118,6 +1143,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         << ",\"ppTokPerSec\":" << pp_tok_s
         << ",\"tgTokPerSec\":" << tg_tok_s
         << ",\"ppColdTokPerSec\":" << pp_cold_tok_s
+        << ",\"ppUntiledTokPerSec\":" << pp_untiled_tok_s
         << ",\"tgMedianTokPerSec\":" << tg_median_tok_s
         << ",\"nThreadsBatch\":" << cparams.n_threads_batch
         << ",\"thpMode\":\"" << json_escape(thp_mode) << "\""

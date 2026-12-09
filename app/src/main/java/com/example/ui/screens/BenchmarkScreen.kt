@@ -425,6 +425,11 @@ private fun GgufBenchCard(
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
+              text = String.format(Locale.US, "Prefill sem tiling L2 (A/B): %.2f tok/s", rep.ppUntiledTokPerSec),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
               text = String.format(Locale.US, "THP: %s • huge pages: %.0f MiB", rep.thpMode, rep.anonHugeMb),
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
