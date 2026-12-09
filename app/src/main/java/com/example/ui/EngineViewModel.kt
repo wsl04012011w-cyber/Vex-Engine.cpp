@@ -285,6 +285,13 @@ class EngineViewModel(private val repository: EngineRepository) : ViewModel() {
           g.memAvailAfterMb,
         )
       )
+      sb.appendLine(String.format(Locale.US,
+        "Decode: média=%.2fms mediana=%.2fms P95=%.2fms mín=%.2fms máx=%.2fms desvio=%.2fms CV=%.1f%%",
+        g.decodeMeanMs, g.decodeMedianMs, g.decodeP95Ms, g.decodeMinMs, g.decodeMaxMs,
+        g.decodeStdDevMs, g.decodeCvPercent))
+      sb.appendLine("Medição: ${g.measurementType} (tokens sintéticos; não mede entrega/UI de chat)")
+      sb.appendLine("Latências por token (ms):")
+      sb.appendLine(g.tokenLatenciesMs.joinToString(",") { String.format(Locale.US, "%.3f", it) })
     }
     return sb.toString()
   }

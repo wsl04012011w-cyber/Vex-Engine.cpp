@@ -91,7 +91,9 @@ data class GgufBenchConfig(
   val quantKvQ8: Boolean = false,
 )
 
+// Native benchmark reports per-step decode latency for stability analysis.
 data class GgufBenchReport(
+  // Keep the original positional constructor stable for existing tests/callers.
   val ok: Boolean,
   val loadMs: Double,
   val ppTokPerSec: Double,
@@ -100,8 +102,17 @@ data class GgufBenchReport(
   val memAvailBeforeMb: Double,
   val memAvailAfterMb: Double,
   val error: String,
+  // Per-token stability instrumentation (optional for backward compatibility).
+  val decodeMeanMs: Double = 0.0,
+  val decodeMedianMs: Double = 0.0,
+  val decodeP95Ms: Double = 0.0,
+  val decodeMinMs: Double = 0.0,
+  val decodeMaxMs: Double = 0.0,
+  val decodeStdDevMs: Double = 0.0,
+  val decodeCvPercent: Double = 0.0,
+  val tokenLatenciesMs: List<Double> = emptyList(),
+  val measurementType: String = "aggregate",
 )
-
 object EngineJsonParser {
   fun parseTelemetry(
     json: String,
@@ -230,6 +241,18 @@ object EngineJsonParser {
       loadMs = obj.optDouble("loadMs", 0.0),
       ppTokPerSec = obj.optDouble("ppTokPerSec", 0.0),
       tgTokPerSec = obj.optDouble("tgTokPerSec", 0.0),
+      decodeMeanMs = obj.optDouble("decodeMeanMs", 0.0),
+      decodeMedianMs = obj.optDouble("decodeMedianMs", 0.0),
+      decodeP95Ms = obj.optDouble("decodeP95Ms", 0.0),
+      decodeMinMs = obj.optDouble("decodeMinMs", 0.0),
+      decodeMaxMs = obj.optDouble("decodeMaxMs", 0.0),
+      decodeStdDevMs = obj.optDouble("decodeStdDevMs", 0.0),
+      decodeCvPercent = obj.optDouble("decodeCvPercent", 0.0),
+      tokenLatenciesMs = buildList {
+        val samples = obj.optJSONArray("tokenLatenciesMs")
+        if (samples != null) for (i in 0 until samples.length()) add(samples.optDouble(i, 0.0))
+      },
+      measurementType = obj.optString("measurementType", "aggregate"),
       actualUbatch = obj.optInt("actualUbatch", 0),
       memAvailBeforeMb = obj.optDouble("memAvailBeforeMb", 0.0),
       memAvailAfterMb = obj.optDouble("memAvailAfterMb", 0.0),

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -414,6 +417,57 @@ private fun GgufBenchCard(
           }
         }
       }
+      uiState.ggufBenchReport?.takeIf { it.ok && it.tokenLatenciesMs.isNotEmpty() }?.let { rep ->
+        Spacer(Modifier.height(10.dp))
+        TokenStabilityCard(rep.tokenLatenciesMs, rep.decodeMeanMs, rep.decodeMedianMs,
+          rep.decodeP95Ms, rep.decodeMinMs, rep.decodeMaxMs, rep.decodeStdDevMs, rep.decodeCvPercent)
+      }
+    }
+  }
+}
+
+@Composable
+private fun TokenStabilityCard(
+  samples: List<Double>,
+  meanMs: Double,
+  medianMs: Double,
+  p95Ms: Double,
+  minMs: Double,
+  maxMs: Double,
+  stdDevMs: Double,
+  cvPercent: Double,
+) {
+  val lineColor = MaterialTheme.colorScheme.primary
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+      Text("Constância do decode", style = MaterialTheme.typography.titleSmall)
+      Text("Latência nativa por token (ms)", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Canvas(Modifier.fillMaxWidth().height(92.dp)) {
+        if (samples.isNotEmpty()) {
+          val low = (samples.minOrNull() ?: 0.0).toFloat()
+          val high = (samples.maxOrNull() ?: 1.0).toFloat()
+          val range = (high - low).coerceAtLeast(0.1f)
+          val dx = if (samples.size > 1) size.width / (samples.size - 1) else size.width
+          val points = samples.mapIndexed { index, value ->
+            Offset(index * dx, size.height - ((value.toFloat() - low) / range) * size.height)
+          }
+          for (i in 1 until points.size) {
+            drawLine(lineColor, points[i - 1], points[i], strokeWidth = 3f, cap = StrokeCap.Round)
+          }
+        }
+      }
+      Text("Cada ponto é uma chamada de decode. Picos representam tokens mais lentos.",
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Spacer(Modifier.height(8.dp))
+      Text(String.format(Locale.US, "Média %.2f ms • Mediana %.2f ms • P95 %.2f ms",
+        meanMs, medianMs, p95Ms), style = MaterialTheme.typography.labelLarge)
+      Text(String.format(Locale.US, "Mín %.2f ms • Máx %.2f ms • Desvio %.2f ms • CV %.1f%%",
+        minMs, maxMs, stdDevMs, cvPercent), style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }
