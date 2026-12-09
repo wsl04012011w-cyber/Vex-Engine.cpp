@@ -24,6 +24,7 @@
 #include <climits>
 #include <charconv>
 #include <system_error>
+#include <thread>
 #if defined(__linux__)
 #include <asm/hwcap.h>
 #include <dirent.h>
@@ -669,6 +670,220 @@ static void transpose_f32kxn_f16nxk(size_t n, size_t k, float * dst, const uint1
             uint16_t v = *(src + k_idx + n_idx * src_stride);
             *(dst + n_idx + k_idx * dst_stride) = kai_cast_f32_f16(v);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Q8_0 / Q6_K -> per-channel int8 (qsi8cx) requantization used by the KleidiAI
+// Q8 packing path.
+//
+// The previous implementation materialized the whole requantized matrix
+// (n * k int8, e.g. ~300 MiB for the Gemma 3 tied LM head) before packing and
+// rounded every element through a libm lround() call on a single thread. The
+// packed layout is a sequence of independent nr-row blocks, so the matrix is now
+// requantized and packed in bounded row tiles, optionally in parallel, with a
+// NEON round-to-nearest-ties-away conversion (FCVTAS, identical to lround()).
+// The packed bytes are bit-identical to the previous implementation.
+// ---------------------------------------------------------------------------
+
+static inline int8_t kleidiai_q8_round_clamp(float x) {
+    int32_t q = static_cast<int32_t>(std::lround(x));
+    q = std::clamp(q, -127, 127);
+    return static_cast<int8_t>(q);
+}
+
+#if defined(__ARM_NEON) && defined(__aarch64__)
+// x[i] * inv_scale, rounded to nearest (ties away from zero) and clamped to [-127, 127], for 16 floats.
+static inline int8x16_t kleidiai_q8_quant16_f32(const float32x4_t v0, const float32x4_t v1,
+                                                const float32x4_t v2, const float32x4_t v3) {
+    const int32x4_t lo = vdupq_n_s32(-127);
+    const int32x4_t hi = vdupq_n_s32(127);
+    const int32x4_t i0 = vminq_s32(vmaxq_s32(vcvtaq_s32_f32(v0), lo), hi);
+    const int32x4_t i1 = vminq_s32(vmaxq_s32(vcvtaq_s32_f32(v1), lo), hi);
+    const int32x4_t i2 = vminq_s32(vmaxq_s32(vcvtaq_s32_f32(v2), lo), hi);
+    const int32x4_t i3 = vminq_s32(vmaxq_s32(vcvtaq_s32_f32(v3), lo), hi);
+    const int16x8_t s01 = vcombine_s16(vmovn_s32(i0), vmovn_s32(i1));
+    const int16x8_t s23 = vcombine_s16(vmovn_s32(i2), vmovn_s32(i3));
+    return vcombine_s8(vmovn_s16(s01), vmovn_s16(s23));
+}
+
+// (d * q[i]) * inv_scale for 16 int8 values, using the same two rounded float products as the scalar path.
+static inline int8x16_t kleidiai_q8_requant16(const int8x16_t q, const float d, const float inv_scale) {
+    const int16x8_t q_lo = vmovl_s8(vget_low_s8(q));
+    const int16x8_t q_hi = vmovl_s8(vget_high_s8(q));
+    float32x4_t f0 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_lo)));
+    float32x4_t f1 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_lo)));
+    float32x4_t f2 = vcvtq_f32_s32(vmovl_s16(vget_low_s16(q_hi)));
+    float32x4_t f3 = vcvtq_f32_s32(vmovl_s16(vget_high_s16(q_hi)));
+    f0 = vmulq_n_f32(vmulq_n_f32(f0, d), inv_scale);
+    f1 = vmulq_n_f32(vmulq_n_f32(f1, d), inv_scale);
+    f2 = vmulq_n_f32(vmulq_n_f32(f2, d), inv_scale);
+    f3 = vmulq_n_f32(vmulq_n_f32(f3, d), inv_scale);
+    return kleidiai_q8_quant16_f32(f0, f1, f2, f3);
+}
+#endif
+
+// Requantize one Q8_0 row (k values) to symmetric per-row int8. Returns the row scale.
+static float kleidiai_requant_row_q8_0(const block_q8_0 * blocks, size_t k, int8_t * dst) {
+    const size_t k_blocks = (k + QK8_0 - 1) / QK8_0;
+
+    // |d * q| == |d| * |q| exactly, so the row maximum only needs the per-block max |q|.
+    float max_abs = 0.0f;
+    for (size_t b = 0; b < k_blocks; ++b) {
+        const size_t len = std::min<size_t>(QK8_0, k - b * QK8_0);
+        const float d = GGML_FP16_TO_FP32(blocks[b].d);
+        int amax = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        if (len == QK8_0) {
+            // vabsq_s8 wraps -128 to 0x80, which reads as 128 when reinterpreted as unsigned.
+            const uint8x16_t a0 = vreinterpretq_u8_s8(vabsq_s8(vld1q_s8(blocks[b].qs)));
+            const uint8x16_t a1 = vreinterpretq_u8_s8(vabsq_s8(vld1q_s8(blocks[b].qs + 16)));
+            amax = vmaxvq_u8(vmaxq_u8(a0, a1));
+        } else
+#endif
+        {
+            for (size_t l = 0; l < len; ++l) {
+                amax = std::max(amax, std::abs(static_cast<int>(blocks[b].qs[l])));
+            }
+        }
+        max_abs = std::max(max_abs, std::fabs(d * static_cast<float>(amax)));
+    }
+
+    const float scale = max_abs > 0.0f ? max_abs / 127.0f : 0.0f;
+    if (scale == 0.0f) {
+        memset(dst, 0, k);
+        return scale;
+    }
+    const float inv_scale = 1.0f / scale;
+
+    for (size_t b = 0; b < k_blocks; ++b) {
+        const size_t len = std::min<size_t>(QK8_0, k - b * QK8_0);
+        const float d = GGML_FP16_TO_FP32(blocks[b].d);
+        int8_t * out = dst + b * QK8_0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        if (len == QK8_0) {
+            vst1q_s8(out,      kleidiai_q8_requant16(vld1q_s8(blocks[b].qs),      d, inv_scale));
+            vst1q_s8(out + 16, kleidiai_q8_requant16(vld1q_s8(blocks[b].qs + 16), d, inv_scale));
+            continue;
+        }
+#endif
+        for (size_t l = 0; l < len; ++l) {
+            const float value = d * static_cast<float>(blocks[b].qs[l]);
+            out[l] = kleidiai_q8_round_clamp(value * inv_scale);
+        }
+    }
+    return scale;
+}
+
+// Requantize one dequantized float row (Q6_K source) to symmetric per-row int8. Returns the row scale.
+static float kleidiai_requant_row_f32(const float * src, size_t k, int8_t * dst) {
+    float max_abs = 0.0f;
+    for (size_t i = 0; i < k; ++i) {
+        max_abs = std::max(max_abs, std::fabs(src[i]));
+    }
+    const float scale = max_abs > 0.0f ? max_abs / 127.0f : 0.0f;
+    if (scale == 0.0f) {
+        memset(dst, 0, k);
+        return scale;
+    }
+    const float inv_scale = 1.0f / scale;
+    size_t i = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    for (; i + 16 <= k; i += 16) {
+        const float32x4_t v0 = vmulq_n_f32(vld1q_f32(src + i),      inv_scale);
+        const float32x4_t v1 = vmulq_n_f32(vld1q_f32(src + i + 4),  inv_scale);
+        const float32x4_t v2 = vmulq_n_f32(vld1q_f32(src + i + 8),  inv_scale);
+        const float32x4_t v3 = vmulq_n_f32(vld1q_f32(src + i + 12), inv_scale);
+        vst1q_s8(dst + i, kleidiai_q8_quant16_f32(v0, v1, v2, v3));
+    }
+#endif
+    for (; i < k; ++i) {
+        dst[i] = kleidiai_q8_round_clamp(src[i] * inv_scale);
+    }
+    return scale;
+}
+
+static int kleidiai_pack_thread_count(size_t n_elements) {
+    static const int env_threads = [] {
+        const char * s = getenv("GGML_KLEIDIAI_PACK_THREADS");
+        return s ? atoi(s) : -1;
+    }();
+    if (env_threads > 0) {
+        return std::min(env_threads, 16);
+    }
+    // Small tensors are not worth a thread spawn.
+    if (n_elements < (size_t) 1 << 20) {
+        return 1;
+    }
+    const unsigned hw = std::thread::hardware_concurrency();
+    return (int) std::max(1u, std::min(hw ? hw : 1u, 4u));
+}
+
+// Requantize rows of a Q8_0/Q6_K tensor and pack them with the qsi8cx RHS packer, in nr-aligned row tiles.
+static void kleidiai_pack_q8_rows(ggml_kleidiai_kernels * kernels, const ggml_tensor * tensor, const void * data,
+                                  size_t n, size_t k, size_t nr, size_t kr, size_t sr, uint8_t * dst_base) {
+    rhs_packing_info * rhs_info = &kernels->rhs_info;
+    const size_t row_stride = tensor->nb[1];
+    const bool is_q6_k = tensor->type == GGML_TYPE_Q6_K;
+
+    // Tiles must cover whole nr-row packed blocks; verify the packer's layout is a plain
+    // concatenation of nr-row blocks before splitting it, otherwise pack everything at once.
+    const size_t block_bytes = rhs_info->packed_size_ex(nr, k, nr, kr, QK8_0);
+    const bool tileable = nr > 0 && block_bytes > 0 &&
+                          rhs_info->packed_size_ex(n, k, nr, kr, QK8_0) == ((n + nr - 1) / nr) * block_bytes;
+
+    // ~2 MiB of int8 staging per tile, at least one nr block.
+    size_t tile_rows = n;
+    if (tileable) {
+        const size_t target_rows = std::max<size_t>(1, ((size_t) 2 << 20) / std::max<size_t>(k, 1));
+        tile_rows = std::max<size_t>(nr, (target_rows / nr) * nr);
+        tile_rows = std::min(tile_rows, ((n + nr - 1) / nr) * nr);
+    }
+    const size_t n_tiles = (n + tile_rows - 1) / tile_rows;
+    const int n_threads = (int) std::min<size_t>(n_tiles, (size_t) kleidiai_pack_thread_count(n * k));
+
+    std::atomic<size_t> next_tile{0};
+    auto worker = [&]() {
+        std::vector<int8_t> qtile(std::min(tile_rows, n) * k);
+        std::vector<float>  scales(std::min(tile_rows, n));
+        std::vector<float>  row_f32(is_q6_k ? k : 0);
+
+        struct kai_rhs_pack_qsi8cx_params params;
+        params.lhs_zero_point   = 1;
+        params.scale_multiplier = 1.0f;
+
+        for (size_t tile = next_tile.fetch_add(1); tile < n_tiles; tile = next_tile.fetch_add(1)) {
+            const size_t row0 = tile * tile_rows;
+            const size_t rows = std::min(tile_rows, n - row0);
+            for (size_t r = 0; r < rows; ++r) {
+                const uint8_t * row_data = static_cast<const uint8_t *>(data) + (row0 + r) * row_stride;
+                int8_t * qrow = qtile.data() + r * k;
+                if (is_q6_k) {
+                    dequantize_row_q6_K(reinterpret_cast<const block_q6_K *>(row_data), row_f32.data(), k);
+                    scales[r] = kleidiai_requant_row_f32(row_f32.data(), k, qrow);
+                } else {
+                    scales[r] = kleidiai_requant_row_q8_0(reinterpret_cast<const block_q8_0 *>(row_data), k, qrow);
+                }
+            }
+            uint8_t * dst = dst_base + (tileable ? (row0 / nr) * block_bytes : 0);
+            rhs_info->pack_func_ex(1, rows, k, nr, kr, sr, 0, 0,
+                                   qtile.data(), nullptr, scales.data(),
+                                   dst, 0, &params);
+        }
+    };
+
+    if (n_threads <= 1) {
+        worker();
+        return;
+    }
+    std::vector<std::thread> threads;
+    threads.reserve(n_threads - 1);
+    for (int t = 1; t < n_threads; ++t) {
+        threads.emplace_back(worker);
+    }
+    worker();
+    for (auto & th : threads) {
+        th.join();
     }
 }
 
@@ -1522,81 +1737,10 @@ public:
                                                    : kleidiai_collect_q4_chain(kernel_chain);
         const bool allow_fallback = kleidiai_pack_fallback_allowed();
 
-        std::vector<int8_t> qdata;
-        std::vector<float>  scales;
-        std::vector<float>  bias;
-        std::vector<float> row_f32;
+        std::vector<float> bias;
 
-        if (want_q8 && slot_total > 0) {
-            qdata.resize(n * k, 0);
-            scales.resize(n, 0.0f);
-
-            const size_t row_stride = tensor->nb[1];
-            const size_t k_blocks   = (k + QK8_0 - 1) / QK8_0;
-
-            if (tensor->type == GGML_TYPE_Q6_K) {
-                if (k % QK_K != 0 || k % QK8_0 != 0) {
-                    return -1;
-                }
-                row_f32.resize(k);
-            }
-
-            for (size_t row = 0; row < n; ++row) {
-                const uint8_t * row_data = static_cast<const uint8_t *>(data) + row * row_stride;
-
-                if (tensor->type == GGML_TYPE_Q6_K) {
-                    dequantize_row_q6_K(reinterpret_cast<const block_q6_K *>(row_data), row_f32.data(), k);
-                }
-
-                float max_abs = 0.0f;
-                if (tensor->type == GGML_TYPE_Q6_K) {
-                    for (size_t linear_idx = 0; linear_idx < k; ++linear_idx) {
-                        max_abs = std::max(max_abs, std::fabs(row_f32[linear_idx]));
-                    }
-                } else {
-                    const block_q8_0 * row_blocks = reinterpret_cast<const block_q8_0 *>(row_data);
-                    for (size_t block = 0; block < k_blocks; ++block) {
-                        const block_q8_0 & blk = row_blocks[block];
-                        const float d = GGML_FP16_TO_FP32(blk.d);
-                        for (size_t l = 0; l < QK8_0; ++l) {
-                            const size_t linear_idx = block * QK8_0 + l;
-                            if (linear_idx >= k) {
-                                break;
-                            }
-                            const float value = d * static_cast<float>(blk.qs[l]);
-                            max_abs = std::max(max_abs, std::fabs(value));
-                        }
-                    }
-                }
-
-                float scale = max_abs > 0.0f ? max_abs / 127.0f : 0.0f;
-                scales[row] = scale;
-                const float inv_scale = scale > 0.0f ? 1.0f / scale : 0.0f;
-
-                if (tensor->type == GGML_TYPE_Q6_K) {
-                    for (size_t linear_idx = 0; linear_idx < k; ++linear_idx) {
-                        int32_t q = scale > 0.0f ? static_cast<int32_t>(std::lround(row_f32[linear_idx] * inv_scale)) : 0;
-                        q = std::clamp(q, -127, 127);
-                        qdata[row * k + linear_idx] = static_cast<int8_t>(q);
-                    }
-                } else {
-                    const block_q8_0 * row_blocks = reinterpret_cast<const block_q8_0 *>(row_data);
-                    for (size_t block = 0; block < k_blocks; ++block) {
-                        const block_q8_0 & blk = row_blocks[block];
-                        const float d = GGML_FP16_TO_FP32(blk.d);
-                        for (size_t l = 0; l < QK8_0; ++l) {
-                            const size_t linear_idx = block * QK8_0 + l;
-                            if (linear_idx >= k) {
-                                break;
-                            }
-                            const float value = d * static_cast<float>(blk.qs[l]);
-                            int32_t q = scale > 0.0f ? static_cast<int32_t>(std::lround(value * inv_scale)) : 0;
-                            q = std::clamp(q, -127, 127);
-                            qdata[row * k + linear_idx] = static_cast<int8_t>(q);
-                        }
-                    }
-                }
-            }
+        if (want_q8 && slot_total > 0 && tensor->type == GGML_TYPE_Q6_K && (k % QK_K != 0 || k % QK8_0 != 0)) {
+            return -1;
         }
 
         if (want_f32 && slot_total > 0) {
@@ -1647,12 +1791,7 @@ public:
                 rhs_info->pack_func_ex(1, n, k, nr, kr, sr, GGML_KLEIDIAI_Q4_K_BL, tensor->nb[1],
                                        data, nullptr, nullptr, dst_ptr, 0, nullptr);
             } else if (rhs_type == GGML_TYPE_Q8_0) {
-                struct kai_rhs_pack_qsi8cx_params params;
-                params.lhs_zero_point = 1;
-                params.scale_multiplier = 1.0f;
-                rhs_info->pack_func_ex(1, n, k, nr, kr, sr, 0, 0,
-                                       qdata.data(), nullptr, scales.data(),
-                                       dst_ptr, 0, &params);
+                kleidiai_pack_q8_rows(kernels, tensor, data, n, k, nr, kr, sr, dst_ptr);
             } else if (rhs_type == GGML_TYPE_F32) {
                 rhs_info->pack_func_ex(1, n, k, nr, kr, sr, 0, tensor->nb[1],
                                        data, bias.data(), nullptr,
