@@ -93,25 +93,26 @@ data class GgufBenchConfig(
 
 // Native benchmark reports per-step decode latency for stability analysis.
 data class GgufBenchReport(
+  // Keep the original positional constructor stable for existing tests/callers.
   val ok: Boolean,
   val loadMs: Double,
   val ppTokPerSec: Double,
   val tgTokPerSec: Double,
-  val decodeMeanMs: Double,
-  val decodeMedianMs: Double,
-  val decodeP95Ms: Double,
-  val decodeMinMs: Double,
-  val decodeMaxMs: Double,
-  val decodeStdDevMs: Double,
-  val decodeCvPercent: Double,
-  val tokenLatenciesMs: List<Double>,
-  val measurementType: String,
   val actualUbatch: Int,
   val memAvailBeforeMb: Double,
   val memAvailAfterMb: Double,
   val error: String,
+  // Per-token stability instrumentation (optional for backward compatibility).
+  val decodeMeanMs: Double = 0.0,
+  val decodeMedianMs: Double = 0.0,
+  val decodeP95Ms: Double = 0.0,
+  val decodeMinMs: Double = 0.0,
+  val decodeMaxMs: Double = 0.0,
+  val decodeStdDevMs: Double = 0.0,
+  val decodeCvPercent: Double = 0.0,
+  val tokenLatenciesMs: List<Double> = emptyList(),
+  val measurementType: String = "aggregate",
 )
-
 object EngineJsonParser {
   fun parseTelemetry(
     json: String,
