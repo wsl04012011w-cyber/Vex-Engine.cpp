@@ -342,6 +342,25 @@ void ggml_log_callback_default(enum ggml_log_level level, const char * text, voi
 #endif
 #endif
 
+#if defined(__linux__) && !defined(GGML_USE_CPU_HBM)
+#include <sys/mman.h>
+#define GGML_HUGEPAGE_ALIGN ((size_t) 2 * 1024 * 1024)
+// Buffers at least this large (model weights, repacked weights, KV cache) are
+// 2 MiB aligned and advised as transparent huge pages. Decode streams the whole
+// weight set once per token; with 4 KiB pages that is ~250k pages/GB, which costs
+// TLB walks and stops hardware prefetchers at every page boundary.
+// GGML_CPU_HUGEPAGES=0 disables this.
+#define GGML_HUGEPAGE_MIN_SIZE ((size_t) 8 * 1024 * 1024)
+static int ggml_hugepages_enabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char * env = getenv("GGML_CPU_HUGEPAGES");
+        enabled = env == NULL || atoi(env) != 0;
+    }
+    return enabled;
+}
+#endif
+
 void * ggml_aligned_malloc(size_t size) {
 #if defined(__s390x__)
     const int alignment = 256;
@@ -379,7 +398,20 @@ void * ggml_aligned_malloc(size_t size) {
             break;
     }
   #else
-    int result = posix_memalign(&aligned_memory, alignment, size);
+    size_t align = alignment;
+  #if defined(__linux__) && defined(MADV_HUGEPAGE)
+    const bool want_huge = size >= GGML_HUGEPAGE_MIN_SIZE && ggml_hugepages_enabled();
+    if (want_huge) {
+        align = GGML_HUGEPAGE_ALIGN;
+    }
+  #endif
+    int result = posix_memalign(&aligned_memory, align, size);
+  #if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (result == 0 && want_huge) {
+        // best effort: a kernel without THP, or with THP=never, simply keeps 4 KiB pages
+        (void) madvise(aligned_memory, size & ~(GGML_HUGEPAGE_ALIGN - 1), MADV_HUGEPAGE);
+    }
+  #endif
   #endif
     if (result != 0) {
         // Handle allocation failure
