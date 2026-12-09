@@ -15,6 +15,9 @@ object NativeLlamaEngine {
 
   external fun nativeRunCpuMicroBench(nThreads: Int, pinPCores: Boolean): String
 
+  // Returns (and clears) progress lines the native benchmark produced since the last call.
+  external fun nativeDrainBenchProgress(): String
+
   external fun nativeRunGgufBenchmark(
     fd: Int,
     nThreads: Int,

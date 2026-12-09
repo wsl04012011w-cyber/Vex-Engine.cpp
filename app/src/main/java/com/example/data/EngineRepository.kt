@@ -123,7 +123,16 @@ class NativeEngineRepository(private val appContext: Context) : EngineRepository
 
         ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
           AppLogger.info("Descritor local aberto: fd=${descriptor.fd}; iniciando llama_model_load_from_file")
-          val json = NativeLlamaEngine.nativeRunGgufBenchmark(
+          // The native run is a single long call; poll its progress so the app log shows where it is.
+          val benchRunning = java.util.concurrent.atomic.AtomicBoolean(true)
+          val progressThread = Thread {
+            while (benchRunning.get()) {
+              runCatching { NativeLlamaEngine.nativeDrainBenchProgress() }
+                .getOrNull()?.lineSequence()?.filter { it.isNotBlank() }?.forEach { AppLogger.info(it) }
+              try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+            }
+          }.apply { isDaemon = true; start() }
+          val json = try { NativeLlamaEngine.nativeRunGgufBenchmark(
             fd = descriptor.fd,
             nThreads = config.threads,
             nBatch = config.nBatch,
@@ -134,7 +143,12 @@ class NativeEngineRepository(private val appContext: Context) : EngineRepository
             repackMode = config.repackMode.nativeValue,
             quantKvQ8 = config.quantKvQ8,
             tuningSweep = config.tuningSweep,
-          )
+          ) } finally {
+            benchRunning.set(false)
+            progressThread.interrupt()
+            runCatching { NativeLlamaEngine.nativeDrainBenchProgress() }
+              .getOrNull()?.lineSequence()?.filter { it.isNotBlank() }?.forEach { AppLogger.info(it) }
+          }
           AppLogger.info("Resposta JNI do benchmark GGUF: $json")
           val report = EngineJsonParser.parseGgufBench(json)
           if (!report.ok) AppLogger.error("llama.cpp não carregou/executou o GGUF: ${report.error}")

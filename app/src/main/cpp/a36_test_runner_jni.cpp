@@ -14,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <cerrno>
+#include <mutex>
 #include <dirent.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -28,6 +30,27 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 namespace {
+
+// ---- sweep helpers: time-boxed configs and progress reporting to the app log ----
+std::atomic<int64_t> g_sweep_deadline_ns{INT64_MAX};
+std::mutex g_progress_mu;
+std::string g_progress_pending;
+
+int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool sweep_abort_cb(void *) {
+    return steady_ns() > g_sweep_deadline_ns.load(std::memory_order_relaxed);
+}
+
+void bench_progress(const std::string & line) {
+    LOGI("%s", line.c_str());
+    std::lock_guard<std::mutex> lk(g_progress_mu);
+    g_progress_pending += line;
+    g_progress_pending += '\n';
+}
 
 struct TestFail : public std::runtime_error {
     explicit TestFail(const std::string & msg) : std::runtime_error(msg) {}
@@ -979,6 +1002,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     const auto t_load1 = std::chrono::steady_clock::now();
     const double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
 
+    bench_progress("bench: modelo carregado em " + std::to_string(load_ms) + " ms");
     if (!model) {
         llama_backend_free();
         return env->NewStringUTF("{\"ok\":false,\"error\":\"Falha ao carregar GGUF (arquivo invalido ou RAM insuficiente).\"}");
@@ -1029,7 +1053,10 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     std::string decode_profile = "null";
     std::string prefill_profile = "null";
     std::string sweep_json = "null";
-    ggml_threadpool_t sweep_pool = nullptr; // live sweep pool, freed on the error path too
+    // Sweep pools are cached and kept alive until the end of the run: the CPU backend remembers the
+    // last pool it ran on and pauses it when the next graph uses a different one, so freeing a pool
+    // while the backend still points at it turns that pause into a use-after-free (hang).
+    std::vector<ggml_threadpool_t> sweep_pools;
     bool ok = true;
     std::string err_msg;
 
@@ -1096,6 +1123,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             pp_untiled_tok_s = std::max(pp_untiled_tok_s, timed_prefill());
         }
         restore_rhs_kb();
+        bench_progress("bench: prefill medido " + std::to_string(pp_tok_s) + " tok/s");
 
         // decode continues from a freshly prefilled KV cache
         timed_prefill();
@@ -1124,6 +1152,8 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             std::nth_element(tok_sec.begin(), tok_sec.begin() + tok_sec.size() / 2, tok_sec.end());
             tg_median_tok_s = 1.0 / std::max(tok_sec[tok_sec.size() / 2], 1e-9);
         }
+
+        bench_progress("bench: decode medido " + std::to_string(tg_tok_s) + " tok/s");
 
         // Per-op profile of extra (untimed) decode tokens and one prefill, so time can be split
         // into compute vs barrier wait per thread on the device. Does not affect the numbers above.
@@ -1169,6 +1199,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         // barrier yield policies, strict pinning and GEMV chunking, in one run. Each config gets
         // its own threadpool; the KV cache is trimmed back to the prompt between decode configs.
         // The first config is repeated at the end to show thermal drift over the sweep.
+        bench_progress("bench: perfis prontos");
         if (tuningSweep == JNI_TRUE) {
             llama_memory_t mem = llama_get_memory(ctx);
             const int n_tb = static_cast<int>(cparams.n_threads_batch);
@@ -1176,15 +1207,36 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             std::ostringstream sw;
             sw << "[";
             bool first_cfg = true;
+            const int M = GGML_SCHED_PRIO_MEDIUM, H = GGML_SCHED_PRIO_HIGH, R = GGML_SCHED_PRIO_REALTIME;
 
+            // Time budgets. A config that stalls (e.g. spinning barriers without yielding on a fully
+            // subscribed P-cluster) is aborted through llama's abort callback instead of hanging the run.
+            const auto sweep_t0 = std::chrono::steady_clock::now();
+            double sweep_budget_ms = 150000.0, decode_budget_ms = 12000.0, prefill_budget_ms = 15000.0;
+            if (const char * e = std::getenv("VEX_SWEEP_DECODE_MS")) decode_budget_ms = std::atof(e);   // test hooks
+            if (const char * e = std::getenv("VEX_SWEEP_PREFILL_MS")) prefill_budget_ms = std::atof(e);
+            auto elapsed_ms = [&]() {
+                return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sweep_t0).count();
+            };
+            g_sweep_deadline_ns.store(INT64_MAX);
+            llama_set_abort_callback(ctx, sweep_abort_cb, nullptr);
+            bool yield_off_stalls = false; // once a yield-off multi-thread config stalls, skip the rest of them
+
+            struct PoolKey { int t, prio; bool strict, paused; ggml_threadpool_t pool; };
+            std::vector<PoolKey> pool_cache;
             auto make_pool = [&](int t, int prio, bool strict, bool paused) {
+                for (const PoolKey & k : pool_cache) {
+                    if (k.t == t && k.prio == prio && k.strict == strict && k.paused == paused) return k.pool;
+                }
                 ggml_threadpool_params tpp = build_a36_threadpool_params(t, pinPCores == JNI_TRUE);
                 tpp.prio       = static_cast<ggml_sched_priority>(prio);
                 tpp.strict_cpu = strict;
                 tpp.paused     = paused;
-                sweep_pool = ggml_threadpool_new(&tpp);
-                expect_true(sweep_pool != nullptr, "sweep ggml_threadpool_new failed");
-                return sweep_pool;
+                ggml_threadpool_t pool = ggml_threadpool_new(&tpp);
+                expect_true(pool != nullptr, "sweep ggml_threadpool_new failed");
+                sweep_pools.push_back(pool);
+                pool_cache.push_back({t, prio, strict, paused, pool});
+                return pool;
             };
             auto sched_state = []() {
                 errno = 0;
@@ -1195,23 +1247,38 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
                 return o.str();
             };
             auto emit = [&](const char * phase, int t, int prio, int yield_log2, int gemv_mult, bool strict,
-                            const std::string & sched, const std::string & metrics) {
-                sw << (first_cfg ? "" : ",") << "{\"phase\":\"" << phase << "\",\"threads\":" << t
-                   << ",\"prio\":" << prio << ",\"yieldLog2\":" << yield_log2 << ",\"gemvMult\":" << gemv_mult
-                   << ",\"strict\":" << (strict ? "true" : "false") << sched << metrics << "}";
+                            const std::string & sched, const std::string & metrics, const char * status) {
+                std::ostringstream e;
+                e << "{\"phase\":\"" << phase << "\",\"threads\":" << t << ",\"prio\":" << prio
+                  << ",\"yieldLog2\":" << yield_log2 << ",\"gemvMult\":" << gemv_mult
+                  << ",\"strict\":" << (strict ? "true" : "false") << ",\"status\":\"" << status << "\""
+                  << ",\"atMs\":" << elapsed_ms() << sched << metrics << "}";
+                sw << (first_cfg ? "" : ",") << e.str();
                 first_cfg = false;
+                bench_progress("sweep " + e.str());
+            };
+            // true = this config should not run (global budget spent, or known-bad yield-off combination)
+            auto skip_cfg = [&](const char * phase, int t, int prio, int yield_log2, int gemv_mult, bool strict) {
+                const char * why = nullptr;
+                if (elapsed_ms() > sweep_budget_ms) why = "skipped_budget";
+                else if (yield_log2 == 0 && t > 2 && yield_off_stalls) why = "skipped_yield_off_stalls";
+                if (why) emit(phase, t, prio, yield_log2, gemv_mult, strict, "", "", why);
+                return why != nullptr;
             };
 
             BatchExtGuard dg(ctx);
             auto decode_cfg = [&](int t, int prio, int yield_log2, int gemv_mult, bool strict) {
+                if (skip_cfg("decode", t, prio, yield_log2, gemv_mult, strict)) return;
                 ggml_cpu_set_runtime_tuning(yield_log2, gemv_mult);
                 ggml_threadpool_t pool = make_pool(t, prio, strict, false);
                 llama_attach_threadpool(ctx, pool, batch_pool_orig);
                 llama_set_n_threads(ctx, t, n_tb);
                 llama_memory_seq_rm(mem, 0, pp, -1);
+                g_sweep_deadline_ns.store(steady_ns() + static_cast<int64_t>(decode_budget_ms * 1e6));
                 const int n_warm = 4, n_meas = 24;
                 std::vector<double> ms;
                 ms.reserve(n_meas);
+                bool aborted = false;
                 for (int i = 0; i < n_warm + n_meas; ++i) {
                     llama_batch_ext_clear(dg.batch);
                     const llama_token tok = static_cast<llama_token>((i + 11) % n_vocab);
@@ -1221,16 +1288,22 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
                     llama_batch_ext_set_pos(dg.batch, idx, &pos);
                     llama_batch_ext_set_output_logits(dg.batch, idx, true);
                     const auto t0 = std::chrono::steady_clock::now();
-                    expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, dg.batch) == 0, "Sweep decode llama_process failed");
+                    const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, dg.batch);
                     const auto t1 = std::chrono::steady_clock::now();
+                    if (rc != 0) { aborted = true; break; }
                     if (i >= n_warm) {
                         ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
                     }
                 }
+                g_sweep_deadline_ns.store(INT64_MAX);
                 const std::string sched = sched_state();
                 llama_detach_threadpool(ctx);
-                ggml_threadpool_free(pool);
-                sweep_pool = nullptr;
+                (void) pool; // kept alive and reused, see sweep_pools
+                if (aborted || ms.empty()) {
+                    if (yield_log2 == 0 && t > 2) yield_off_stalls = true;
+                    emit("decode", t, prio, yield_log2, gemv_mult, strict, sched, "", "aborted_timeout");
+                    return;
+                }
                 double sum = 0.0;
                 for (double v : ms) sum += v;
                 std::sort(ms.begin(), ms.end());
@@ -1240,40 +1313,53 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
                 m << ",\"medTokPerSec\":" << (1000.0 / std::max(med, 1e-6))
                   << ",\"meanTokPerSec\":" << (1000.0 * ms.size() / std::max(sum, 1e-6))
                   << ",\"medMs\":" << med << ",\"p90Ms\":" << p90;
-                emit("decode", t, prio, yield_log2, gemv_mult, strict, sched, m.str());
+                emit("decode", t, prio, yield_log2, gemv_mult, strict, sched, m.str(), "ok");
             };
 
             auto prefill_cfg = [&](int t, int prio, int yield_log2, bool strict) {
+                if (skip_cfg("prefill", t, prio, yield_log2, 0, strict)) return;
                 ggml_cpu_set_runtime_tuning(yield_log2, 0);
                 ggml_threadpool_t pool = make_pool(t, prio, strict, true);
                 llama_attach_threadpool(ctx, tp_dec, pool);
                 llama_set_n_threads(ctx, threads, t);
                 double best = 0.0, worst = 1e30;
-                for (int rep = 0; rep < 2; ++rep) {
-                    const double r = timed_prefill();
+                bool aborted = false;
+                for (int rep = 0; rep < 2 && !aborted; ++rep) {
+                    llama_memory_clear(llama_get_memory(ctx), false);
+                    g_sweep_deadline_ns.store(steady_ns() + static_cast<int64_t>(prefill_budget_ms * 1e6));
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch);
+                    const auto t1 = std::chrono::steady_clock::now();
+                    if (rc != 0) { aborted = true; break; }
+                    const double r = pp / std::max(std::chrono::duration<double>(t1 - t0).count(), 1e-6);
                     best = std::max(best, r);
                     worst = std::min(worst, r);
                 }
+                g_sweep_deadline_ns.store(INT64_MAX);
                 const std::string sched = sched_state();
                 llama_detach_threadpool(ctx);
-                ggml_threadpool_free(pool);
-                sweep_pool = nullptr;
+                (void) pool; // kept alive and reused, see sweep_pools
+                if (aborted) {
+                    if (yield_log2 == 0 && t > 2) yield_off_stalls = true;
+                    emit("prefill", t, prio, yield_log2, 0, strict, sched, "", "aborted_timeout");
+                    return;
+                }
                 std::ostringstream m;
                 m << ",\"bestTokPerSec\":" << best << ",\"worstTokPerSec\":" << worst;
-                emit("prefill", t, prio, yield_log2, 0, strict, sched, m.str());
+                emit("prefill", t, prio, yield_log2, 0, strict, sched, m.str(), "ok");
             };
 
-            const int M = GGML_SCHED_PRIO_MEDIUM, H = GGML_SCHED_PRIO_HIGH, R = GGML_SCHED_PRIO_REALTIME;
-            // bg still holds the prompt (refilled for the profiled prefill above)
+            // Safe configs (barrier yields) first so useful numbers exist even if a later one stalls;
+            // the yield-off variants, which can starve the other P-cores, come last.
             prefill_cfg(n_tb, M, 14, false);
-            prefill_cfg(n_tb, M, 0, false);
             prefill_cfg(n_tb, H, 14, false);
-            prefill_cfg(n_tb, H, 0, false);
-            prefill_cfg(n_tb, H, 0, true);
-            prefill_cfg(n_tb, R, 0, false);
             if (n_tb > 3) {
                 prefill_cfg(3, H, 14, false);
             }
+            prefill_cfg(n_tb, M, 0, false);
+            prefill_cfg(n_tb, H, 0, false);
+            prefill_cfg(n_tb, H, 0, true);
+            prefill_cfg(n_tb, R, 0, false);
             prefill_cfg(n_tb, M, 14, false);
 
             // re-prefill so the decode configs attend over a real prompt
@@ -1284,25 +1370,40 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
 
             for (int t : {2, 3, 4}) {
                 for (int prio : {M, H}) {
-                    for (int y : {14, 0}) {
-                        decode_cfg(t, prio, y, 0, false);
-                    }
+                    decode_cfg(t, prio, 14, 0, false);
                 }
             }
             decode_cfg(2, H, 14, 1, false);
             decode_cfg(2, H, 14, 16, false);
             decode_cfg(4, H, 14, 16, false);
-            decode_cfg(4, H, 0, 0, true);
             decode_cfg(2, R, 14, 0, false);
+            decode_cfg(2, M, 0, 0, false);
+            decode_cfg(2, H, 0, 0, false);
+            for (int t : {3, 4}) {
+                decode_cfg(t, M, 0, 0, false);
+                decode_cfg(t, H, 0, 0, false);
+            }
+            decode_cfg(4, H, 0, 0, true);
             decode_cfg(4, R, 0, 0, false);
             decode_cfg(2, M, 14, 0, false);
 
             sw << "]";
             sweep_json = sw.str();
 
+            llama_set_abort_callback(ctx, nullptr, nullptr);
             ggml_cpu_set_runtime_tuning(14, 0);
             llama_attach_threadpool(ctx, tp_dec, tp_batch);
             llama_set_n_threads(ctx, threads, n_tb);
+            // Point the backend back at a pool that outlives the sweep before the sweep pools are freed.
+            llama_memory_seq_rm(mem, 0, pp, -1);
+            llama_batch_ext_clear(dg.batch);
+            llama_batch_ext_add_token(dg.batch, 0, bos);
+            llama_pos park_pos = static_cast<llama_pos>(pp);
+            llama_batch_ext_set_pos(dg.batch, 0, &park_pos);
+            llama_batch_ext_set_output_logits(dg.batch, 0, true);
+            llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, dg.batch);
+            for (ggml_threadpool_t pool : sweep_pools) ggml_threadpool_free(pool);
+            sweep_pools.clear();
         }
     } catch (const std::exception & e) {
         ok = false;
@@ -1314,8 +1415,8 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
 
     llama_detach_threadpool(ctx);
     ggml_cpu_set_runtime_tuning(14, 0);
-    if (sweep_pool) {
-        ggml_threadpool_free(sweep_pool);
+    for (ggml_threadpool_t pool : sweep_pools) {   // only non-empty if the sweep threw
+        ggml_threadpool_free(pool);
     }
     if (tp_batch) {
         ggml_threadpool_free(tp_batch);
@@ -1348,4 +1449,14 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         << ",\"error\":\"" << json_escape(err_msg) << "\"}";
 
     return env->NewStringUTF(out.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_example_nativebridge_NativeLlamaEngine_nativeDrainBenchProgress(JNIEnv * env, jobject) {
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(g_progress_mu);
+        out.swap(g_progress_pending);
+    }
+    return env->NewStringUTF(out.c_str());
 }
