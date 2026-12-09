@@ -91,6 +91,8 @@ data class GgufBenchConfig(
   val nGen: Int = 64,
   val repackMode: RepackMode = RepackMode.AUTO,
   val quantKvQ8: Boolean = false,
+  // Sweeps threads/priority/barrier-yield/pinning/GEMV chunking after the normal run (~1-2 min).
+  val tuningSweep: Boolean = false,
 )
 
 data class GgufBenchReport(
@@ -108,6 +110,8 @@ data class GgufBenchReport(
   val nThreadsBatch: Int = 0,
   val thpMode: String = "",
   val anonHugeMb: Double = 0.0,
+  val sweepBestDecode: String = "",
+  val sweepBestPrefill: String = "",
 )
 
 object EngineJsonParser {
@@ -248,6 +252,31 @@ object EngineJsonParser {
       nThreadsBatch = obj.optInt("nThreadsBatch", 0),
       thpMode = obj.optString("thpMode", ""),
       anonHugeMb = obj.optDouble("anonHugeMb", 0.0),
+      sweepBestDecode = bestSweepEntry(obj, "decode", "medTokPerSec"),
+      sweepBestPrefill = bestSweepEntry(obj, "prefill", "bestTokPerSec"),
+    )
+  }
+
+  private fun bestSweepEntry(obj: JSONObject, phase: String, metric: String): String {
+    val arr = obj.optJSONArray("tuningSweep") ?: return ""
+    var best: JSONObject? = null
+    for (i in 0 until arr.length()) {
+      val e = arr.optJSONObject(i) ?: continue
+      if (e.optString("phase") != phase) continue
+      if (best == null || e.optDouble(metric, 0.0) > best.optDouble(metric, 0.0)) best = e
+    }
+    val b = best ?: return ""
+    val prio = when (b.optInt("prio")) { 1 -> "MEDIUM"; 2 -> "HIGH"; 3 -> "REALTIME"; else -> b.optInt("prio").toString() }
+    return String.format(
+      java.util.Locale.US,
+      "%.2f tok/s • %dT %s yield=%s%s%s nice=%d",
+      b.optDouble(metric, 0.0),
+      b.optInt("threads"),
+      prio,
+      if (b.optInt("yieldLog2") == 0) "off" else "2^" + b.optInt("yieldLog2"),
+      if (b.optBoolean("strict")) " strict" else "",
+      if (b.optInt("gemvMult") > 0) " gemv×" + b.optInt("gemvMult") else "",
+      b.optInt("nice"),
     )
   }
 }

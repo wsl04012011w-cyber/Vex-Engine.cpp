@@ -25,5 +25,6 @@ object NativeLlamaEngine {
     pinPCores: Boolean,
     repackMode: Int,
     quantKvQ8: Boolean,
+    tuningSweep: Boolean,
   ): String
 }

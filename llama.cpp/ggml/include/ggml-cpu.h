@@ -43,6 +43,13 @@ extern "C" {
     // Returns the length the full JSON needs, excluding the NUL.
     GGML_BACKEND_API size_t  ggml_cpu_profile_dump_json(char * buf, size_t size);
 
+    // Runtime tuning knobs (process-wide; pass -1 to leave a knob unchanged).
+    //  barrier_yield_spins: waiting threads call sched_yield() every 2^n spins in ggml_barrier
+    //                       (default n = 14); 0 disables yielding entirely.
+    //  gemv_chunk_multiplier: chunks per thread for KleidiAI GEMV (decode) matmuls; 0 restores
+    //                       the default (same as the GEMM multiplier).
+    GGML_BACKEND_API void    ggml_cpu_set_runtime_tuning(int barrier_yield_spins, int gemv_chunk_multiplier);
+
     GGML_BACKEND_API void    ggml_numa_init(enum ggml_numa_strategy numa); // call once for better performance on NUMA systems
     GGML_BACKEND_API bool    ggml_is_numa(void); // true if init detected that system has >1 NUMA node
 

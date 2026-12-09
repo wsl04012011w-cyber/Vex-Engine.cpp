@@ -133,6 +133,7 @@ class NativeEngineRepository(private val appContext: Context) : EngineRepository
             pinPCores = config.pinPCores,
             repackMode = config.repackMode.nativeValue,
             quantKvQ8 = config.quantKvQ8,
+            tuningSweep = config.tuningSweep,
           )
           AppLogger.info("Resposta JNI do benchmark GGUF: $json")
           val report = EngineJsonParser.parseGgufBench(json)

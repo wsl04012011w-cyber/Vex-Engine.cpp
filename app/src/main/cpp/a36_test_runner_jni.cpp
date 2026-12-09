@@ -14,7 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
 #include <dirent.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -936,7 +939,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         JNIEnv * env, jobject,
         jint fd, jint nThreads, jint nBatch, jint nUbatch,
         jint nPrompt, jint nGen, jboolean pinPCores,
-        jint repackMode, jboolean quantKvQ8) {
+        jint repackMode, jboolean quantKvQ8, jboolean tuningSweep) {
 
     const ProcMemSnapshot mem_before = read_proc_meminfo();
     std::ostringstream out;
@@ -1025,6 +1028,8 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     double tg_median_tok_s = 0.0;
     std::string decode_profile = "null";
     std::string prefill_profile = "null";
+    std::string sweep_json = "null";
+    ggml_threadpool_t sweep_pool = nullptr; // live sweep pool, freed on the error path too
     bool ok = true;
     std::string err_msg;
 
@@ -1159,6 +1164,146 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             ggml_cpu_profile_set_enabled(false);
             prefill_profile = dump_profile();
         }
+
+        // Tuning sweep: decode and prefill under different thread counts, scheduler priorities,
+        // barrier yield policies, strict pinning and GEMV chunking, in one run. Each config gets
+        // its own threadpool; the KV cache is trimmed back to the prompt between decode configs.
+        // The first config is repeated at the end to show thermal drift over the sweep.
+        if (tuningSweep == JNI_TRUE) {
+            llama_memory_t mem = llama_get_memory(ctx);
+            const int n_tb = static_cast<int>(cparams.n_threads_batch);
+            ggml_threadpool_t batch_pool_orig = tp_batch ? tp_batch : tp_dec;
+            std::ostringstream sw;
+            sw << "[";
+            bool first_cfg = true;
+
+            auto make_pool = [&](int t, int prio, bool strict, bool paused) {
+                ggml_threadpool_params tpp = build_a36_threadpool_params(t, pinPCores == JNI_TRUE);
+                tpp.prio       = static_cast<ggml_sched_priority>(prio);
+                tpp.strict_cpu = strict;
+                tpp.paused     = paused;
+                sweep_pool = ggml_threadpool_new(&tpp);
+                expect_true(sweep_pool != nullptr, "sweep ggml_threadpool_new failed");
+                return sweep_pool;
+            };
+            auto sched_state = []() {
+                errno = 0;
+                const int nice_v = getpriority(PRIO_PROCESS, 0);
+                const int policy = sched_getscheduler(0);
+                std::ostringstream o;
+                o << ",\"nice\":" << nice_v << ",\"fifo\":" << (policy == SCHED_FIFO ? "true" : "false");
+                return o.str();
+            };
+            auto emit = [&](const char * phase, int t, int prio, int yield_log2, int gemv_mult, bool strict,
+                            const std::string & sched, const std::string & metrics) {
+                sw << (first_cfg ? "" : ",") << "{\"phase\":\"" << phase << "\",\"threads\":" << t
+                   << ",\"prio\":" << prio << ",\"yieldLog2\":" << yield_log2 << ",\"gemvMult\":" << gemv_mult
+                   << ",\"strict\":" << (strict ? "true" : "false") << sched << metrics << "}";
+                first_cfg = false;
+            };
+
+            BatchExtGuard dg(ctx);
+            auto decode_cfg = [&](int t, int prio, int yield_log2, int gemv_mult, bool strict) {
+                ggml_cpu_set_runtime_tuning(yield_log2, gemv_mult);
+                ggml_threadpool_t pool = make_pool(t, prio, strict, false);
+                llama_attach_threadpool(ctx, pool, batch_pool_orig);
+                llama_set_n_threads(ctx, t, n_tb);
+                llama_memory_seq_rm(mem, 0, pp, -1);
+                const int n_warm = 4, n_meas = 24;
+                std::vector<double> ms;
+                ms.reserve(n_meas);
+                for (int i = 0; i < n_warm + n_meas; ++i) {
+                    llama_batch_ext_clear(dg.batch);
+                    const llama_token tok = static_cast<llama_token>((i + 11) % n_vocab);
+                    const int32_t idx = llama_batch_ext_add_token(dg.batch, 0, tok);
+                    expect_true(idx >= 0, "llama_batch_ext_add_token sweep failed");
+                    llama_pos pos = static_cast<llama_pos>(pp + i);
+                    llama_batch_ext_set_pos(dg.batch, idx, &pos);
+                    llama_batch_ext_set_output_logits(dg.batch, idx, true);
+                    const auto t0 = std::chrono::steady_clock::now();
+                    expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, dg.batch) == 0, "Sweep decode llama_process failed");
+                    const auto t1 = std::chrono::steady_clock::now();
+                    if (i >= n_warm) {
+                        ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+                    }
+                }
+                const std::string sched = sched_state();
+                llama_detach_threadpool(ctx);
+                ggml_threadpool_free(pool);
+                sweep_pool = nullptr;
+                double sum = 0.0;
+                for (double v : ms) sum += v;
+                std::sort(ms.begin(), ms.end());
+                const double med = ms[ms.size() / 2];
+                const double p90 = ms[(ms.size() * 9) / 10];
+                std::ostringstream m;
+                m << ",\"medTokPerSec\":" << (1000.0 / std::max(med, 1e-6))
+                  << ",\"meanTokPerSec\":" << (1000.0 * ms.size() / std::max(sum, 1e-6))
+                  << ",\"medMs\":" << med << ",\"p90Ms\":" << p90;
+                emit("decode", t, prio, yield_log2, gemv_mult, strict, sched, m.str());
+            };
+
+            auto prefill_cfg = [&](int t, int prio, int yield_log2, bool strict) {
+                ggml_cpu_set_runtime_tuning(yield_log2, 0);
+                ggml_threadpool_t pool = make_pool(t, prio, strict, true);
+                llama_attach_threadpool(ctx, tp_dec, pool);
+                llama_set_n_threads(ctx, threads, t);
+                double best = 0.0, worst = 1e30;
+                for (int rep = 0; rep < 2; ++rep) {
+                    const double r = timed_prefill();
+                    best = std::max(best, r);
+                    worst = std::min(worst, r);
+                }
+                const std::string sched = sched_state();
+                llama_detach_threadpool(ctx);
+                ggml_threadpool_free(pool);
+                sweep_pool = nullptr;
+                std::ostringstream m;
+                m << ",\"bestTokPerSec\":" << best << ",\"worstTokPerSec\":" << worst;
+                emit("prefill", t, prio, yield_log2, 0, strict, sched, m.str());
+            };
+
+            const int M = GGML_SCHED_PRIO_MEDIUM, H = GGML_SCHED_PRIO_HIGH, R = GGML_SCHED_PRIO_REALTIME;
+            // bg still holds the prompt (refilled for the profiled prefill above)
+            prefill_cfg(n_tb, M, 14, false);
+            prefill_cfg(n_tb, M, 0, false);
+            prefill_cfg(n_tb, H, 14, false);
+            prefill_cfg(n_tb, H, 0, false);
+            prefill_cfg(n_tb, H, 0, true);
+            prefill_cfg(n_tb, R, 0, false);
+            if (n_tb > 3) {
+                prefill_cfg(3, H, 14, false);
+            }
+            prefill_cfg(n_tb, M, 14, false);
+
+            // re-prefill so the decode configs attend over a real prompt
+            llama_attach_threadpool(ctx, tp_dec, tp_batch);
+            llama_set_n_threads(ctx, threads, n_tb);
+            ggml_cpu_set_runtime_tuning(14, 0);
+            timed_prefill();
+
+            for (int t : {2, 3, 4}) {
+                for (int prio : {M, H}) {
+                    for (int y : {14, 0}) {
+                        decode_cfg(t, prio, y, 0, false);
+                    }
+                }
+            }
+            decode_cfg(2, H, 14, 1, false);
+            decode_cfg(2, H, 14, 16, false);
+            decode_cfg(4, H, 14, 16, false);
+            decode_cfg(4, H, 0, 0, true);
+            decode_cfg(2, R, 14, 0, false);
+            decode_cfg(4, R, 0, 0, false);
+            decode_cfg(2, M, 14, 0, false);
+
+            sw << "]";
+            sweep_json = sw.str();
+
+            ggml_cpu_set_runtime_tuning(14, 0);
+            llama_attach_threadpool(ctx, tp_dec, tp_batch);
+            llama_set_n_threads(ctx, threads, n_tb);
+        }
     } catch (const std::exception & e) {
         ok = false;
         err_msg = e.what();
@@ -1168,6 +1313,10 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     const ProcMemSnapshot mem_after = read_proc_meminfo();
 
     llama_detach_threadpool(ctx);
+    ggml_cpu_set_runtime_tuning(14, 0);
+    if (sweep_pool) {
+        ggml_threadpool_free(sweep_pool);
+    }
     if (tp_batch) {
         ggml_threadpool_free(tp_batch);
     }
@@ -1195,6 +1344,7 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         << ",\"memAvailAfterMb\":" << (mem_after.available_bytes / (1024.0 * 1024.0))
         << ",\"decodeProfile\":" << decode_profile
         << ",\"prefillProfile\":" << prefill_profile
+        << ",\"tuningSweep\":" << sweep_json
         << ",\"error\":\"" << json_escape(err_msg) << "\"}";
 
     return env->NewStringUTF(out.str().c_str());

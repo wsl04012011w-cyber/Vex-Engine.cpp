@@ -180,6 +180,7 @@ fun LlamaEngineApp(viewModel: EngineViewModel) {
           onToggleUbatch = { ub -> viewModel.updateGgufConfig { it.copy(nUbatch = ub, nBatch = ub) } },
           onSelectRepackMode = { mode -> viewModel.setRepackMode(mode) },
           onToggleKvQ8 = { q8 -> viewModel.updateGgufConfig { it.copy(quantKvQ8 = q8) } },
+          onToggleTuningSweep = { on -> viewModel.updateGgufConfig { it.copy(tuningSweep = on) } },
           onRunGgufBench = { viewModel.runGgufBenchmark() },
           modifier = contentModifier,
         )

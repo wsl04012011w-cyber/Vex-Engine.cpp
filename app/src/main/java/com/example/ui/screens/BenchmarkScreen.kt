@@ -56,6 +56,7 @@ fun BenchmarkScreen(
   onToggleUbatch: (Int) -> Unit,
   onSelectRepackMode: (RepackMode) -> Unit,
   onToggleKvQ8: (Boolean) -> Unit,
+  onToggleTuningSweep: (Boolean) -> Unit = {},
   onRunGgufBench: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
@@ -104,6 +105,7 @@ fun BenchmarkScreen(
           onToggleUbatch = onToggleUbatch,
           onSelectRepackMode = onSelectRepackMode,
           onToggleKvQ8 = onToggleKvQ8,
+          onToggleTuningSweep = onToggleTuningSweep,
           onRunGgufBench = onRunGgufBench,
         )
       }
@@ -229,6 +231,7 @@ private fun GgufBenchCard(
   onToggleUbatch: (Int) -> Unit,
   onSelectRepackMode: (RepackMode) -> Unit,
   onToggleKvQ8: (Boolean) -> Unit,
+  onToggleTuningSweep: (Boolean) -> Unit = {},
   onRunGgufBench: () -> Unit,
 ) {
   val cfg = uiState.ggufConfig
@@ -354,6 +357,27 @@ private fun GgufBenchCard(
         )
       }
 
+      Spacer(modifier = Modifier.height(8.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(text = "Varredura de tuning", style = MaterialTheme.typography.bodyMedium)
+          Text(
+            text = "Testa threads, prioridade, yield e pinning (+1-2 min)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = cfg.tuningSweep,
+          onCheckedChange = onToggleTuningSweep,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("tuning_sweep_switch"),
+        )
+      }
+
       Spacer(modifier = Modifier.height(12.dp))
       Button(
         onClick = onRunGgufBench,
@@ -434,6 +458,20 @@ private fun GgufBenchCard(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
+            if (rep.sweepBestDecode.isNotEmpty()) {
+              Text(
+                text = "Melhor decode (sweep): ${rep.sweepBestDecode}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+            }
+            if (rep.sweepBestPrefill.isNotEmpty()) {
+              Text(
+                text = "Melhor prefill (sweep): ${rep.sweepBestPrefill}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+              )
+            }
           }
         }
       }

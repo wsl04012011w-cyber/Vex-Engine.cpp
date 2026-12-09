@@ -291,6 +291,8 @@ class EngineViewModel(private val repository: EngineRepository) : ViewModel() {
           g.anonHugeMb,
         )
       )
+      if (g.sweepBestDecode.isNotEmpty()) sb.appendLine("  sweep best decode: ${g.sweepBestDecode}")
+      if (g.sweepBestPrefill.isNotEmpty()) sb.appendLine("  sweep best prefill: ${g.sweepBestPrefill}")
     }
     return sb.toString()
   }

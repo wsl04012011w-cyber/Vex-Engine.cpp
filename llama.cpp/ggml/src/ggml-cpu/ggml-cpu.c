@@ -599,6 +599,23 @@ struct ggml_state {
 
 static struct ggml_state g_state = {0};
 
+static atomic_uint g_barrier_yield_mask = 0x3fffU;   // sched_yield every (mask+1) spins, 0 = never
+static atomic_int  g_gemv_chunk_multiplier = 0;      // 0 = backend default
+
+void ggml_cpu_set_runtime_tuning(int barrier_yield_spins, int gemv_chunk_multiplier) {
+    if (barrier_yield_spins >= 0) {
+        const int n = barrier_yield_spins > 30 ? 30 : barrier_yield_spins;
+        atomic_store(&g_barrier_yield_mask, n == 0 ? 0U : ((1U << n) - 1U));
+    }
+    if (gemv_chunk_multiplier >= 0) {
+        atomic_store(&g_gemv_chunk_multiplier, gemv_chunk_multiplier > 64 ? 64 : gemv_chunk_multiplier);
+    }
+}
+
+int ggml_cpu_tuning_gemv_chunk_multiplier(void) {
+    return atomic_load_explicit(&g_gemv_chunk_multiplier, memory_order_relaxed);
+}
+
 void ggml_barrier(struct ggml_threadpool * tp) {
     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
     if (n_threads == 1) {
@@ -624,10 +641,13 @@ void ggml_barrier(struct ggml_threadpool * tp) {
 
     // wait for other threads
     uint32_t spin = 0;
+#if defined(__ANDROID__) || defined(__linux__)
+    const uint32_t yield_mask = atomic_load_explicit(&g_barrier_yield_mask, memory_order_relaxed);
+#endif
     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
         ggml_thread_cpu_relax();
 #if defined(__ANDROID__) || defined(__linux__)
-        if ((++spin & 0x3fffU) == 0) {
+        if (yield_mask != 0 && (++spin & yield_mask) == 0) {
             sched_yield();
         }
 #else

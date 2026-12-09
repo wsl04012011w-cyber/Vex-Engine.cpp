@@ -1611,7 +1611,8 @@ class tensor_traits : public ggml::cpu::tensor_traits {
         GGML_ASSERT(common_step > 0);
 
         const bool disable_chunking = ggml_is_numa();
-        const size_t chunk_multiplier = std::max(1, ctx.chunk_multiplier);
+        const int gemv_mult = is_gemv ? ggml_cpu_tuning_gemv_chunk_multiplier() : 0;
+        const size_t chunk_multiplier = std::max(1, gemv_mult > 0 ? gemv_mult : ctx.chunk_multiplier);
         const size_t chunk_divisor = (active_threads == 1 || disable_chunking) ? (size_t) active_threads : (size_t) active_threads * chunk_multiplier;
         size_t chunk_cols = align_up(std::max<size_t>(1, ceil_div_size(n, chunk_divisor)), common_step);
         if (chunk_cols == 0) {
