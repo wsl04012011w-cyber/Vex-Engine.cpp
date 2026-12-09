@@ -411,6 +411,24 @@ private fun GgufBenchCard(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              text =
+                String.format(
+                  Locale.US,
+                  "Prefill frio: %.2f tok/s • Decode mediana: %.2f tok/s • threads batch: %d",
+                  rep.ppColdTokPerSec,
+                  rep.tgMedianTokPerSec,
+                  rep.nThreadsBatch,
+                ),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
+              text = String.format(Locale.US, "THP: %s • huge pages: %.0f MiB", rep.thpMode, rep.anonHugeMb),
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
           }
         }
       }

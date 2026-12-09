@@ -134,6 +134,39 @@ ProcMemSnapshot read_proc_meminfo() {
     return snap;
 }
 
+// Transparent huge page mode ("always", "madvise", "never" or "unavailable") and the
+// process' anonymous huge page footprint, to tell whether GGML_CPU_HUGEPAGES took effect.
+std::string read_thp_mode() {
+    std::string raw;
+    if (!read_str_file("/sys/kernel/mm/transparent_hugepage/enabled", &raw)) {
+        return "unavailable";
+    }
+    const size_t lb = raw.find('[');
+    const size_t rb = raw.find(']', lb == std::string::npos ? 0 : lb);
+    if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+        return raw.substr(lb + 1, rb - lb - 1);
+    }
+    return raw;
+}
+
+uint64_t read_anon_huge_bytes() {
+    FILE * f = std::fopen("/proc/self/smaps_rollup", "r");
+    if (!f) {
+        return 0;
+    }
+    char line[256];
+    uint64_t kb = 0;
+    while (std::fgets(line, sizeof(line), f)) {
+        unsigned long long v = 0;
+        if (std::sscanf(line, "AnonHugePages: %llu kB", &v) == 1) {
+            kb = v;
+            break;
+        }
+    }
+    std::fclose(f);
+    return kb * 1024ULL;
+}
+
 float make_val(size_t idx, float scale = 0.03125f) {
     const int64_t centered = static_cast<int64_t>((idx * 73u + 19u) % 97u) - 48;
     return static_cast<float>(centered) * scale;
@@ -968,14 +1001,27 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         return env->NewStringUTF("{\"ok\":false,\"error\":\"Falha ao criar llama_context com esse tamanho de contexto/KV.\"}");
     }
 
+    // Decode and prefill get their own pools: a pool only ever runs as many threads as it was
+    // created with, so sharing the decode pool silently capped n_threads_batch at n_threads.
     ggml_threadpool_params tpp_dec = build_a36_threadpool_params(threads, pinPCores == JNI_TRUE);
     ggml_threadpool_t tp_dec = ggml_threadpool_new(&tpp_dec);
-    if (tp_dec) {
-        llama_attach_threadpool(ctx, tp_dec, nullptr);
+    ggml_threadpool_t tp_batch = nullptr;
+    if (tp_dec && static_cast<int>(cparams.n_threads_batch) != threads) {
+        ggml_threadpool_params tpp_batch =
+            build_a36_threadpool_params(static_cast<int>(cparams.n_threads_batch), pinPCores == JNI_TRUE);
+        tpp_batch.paused = true; // started on demand by llama when the batch graph runs
+        tp_batch = ggml_threadpool_new(&tpp_batch);
     }
+    if (tp_dec) {
+        llama_attach_threadpool(ctx, tp_dec, tp_batch);
+    }
+    const std::string thp_mode = read_thp_mode();
+    const uint64_t anon_huge_bytes = read_anon_huge_bytes();
 
     double pp_tok_s = 0.0;
     double tg_tok_s = 0.0;
+    double pp_cold_tok_s = 0.0;
+    double tg_median_tok_s = 0.0;
     bool ok = true;
     std::string err_msg;
 
@@ -996,6 +1042,25 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             llama_batch_ext_set_output_logits(bg.batch, idx, i == (pp - 1));
         }
 
+        // Warmup (as llama-bench does): the first graph run pays page faults on the compute
+        // buffers and KV cache, graph allocation and the CPU governor ramp. Report it as the
+        // cold prefill rate, then time a warm run on a cleared KV cache.
+        llama_memory_clear(llama_get_memory(ctx), false);
+        {
+            const auto t_w0 = std::chrono::steady_clock::now();
+            expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Warmup prefill llama_process failed");
+            const auto t_w1 = std::chrono::steady_clock::now();
+            pp_cold_tok_s = pp / std::max(std::chrono::duration<double>(t_w1 - t_w0).count(), 1e-6);
+
+            BatchExtGuard wg(ctx);
+            const int32_t widx = llama_batch_ext_add_token(wg.batch, 0, bos);
+            expect_true(widx >= 0, "llama_batch_ext_add_token warmup failed");
+            llama_pos wpos = static_cast<llama_pos>(pp);
+            llama_batch_ext_set_pos(wg.batch, widx, &wpos);
+            llama_batch_ext_set_output_logits(wg.batch, widx, true);
+            expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, wg.batch) == 0, "Warmup decode llama_process failed");
+        }
+
         llama_memory_clear(llama_get_memory(ctx), false);
         const auto t_pp0 = std::chrono::steady_clock::now();
         expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Prefill llama_process failed");
@@ -1003,7 +1068,10 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         const double pp_sec = std::chrono::duration<double>(t_pp1 - t_pp0).count();
         pp_tok_s = pp / std::max(pp_sec, 1e-6);
 
+        std::vector<double> tok_sec;
+        tok_sec.reserve(tg);
         const auto t_tg0 = std::chrono::steady_clock::now();
+        auto t_prev = t_tg0;
         for (int i = 0; i < tg; ++i) {
             llama_batch_ext_clear(bg.batch);
             const llama_token tok = static_cast<llama_token>((i + 2) % n_vocab);
@@ -1013,10 +1081,17 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             llama_batch_ext_set_pos(bg.batch, idx, &pos);
             llama_batch_ext_set_output_logits(bg.batch, idx, true);
             expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Decode llama_process failed");
+            const auto t_now = std::chrono::steady_clock::now();
+            tok_sec.push_back(std::chrono::duration<double>(t_now - t_prev).count());
+            t_prev = t_now;
         }
         const auto t_tg1 = std::chrono::steady_clock::now();
         const double tg_sec = std::chrono::duration<double>(t_tg1 - t_tg0).count();
         tg_tok_s = tg / std::max(tg_sec, 1e-6);
+        if (!tok_sec.empty()) {
+            std::nth_element(tok_sec.begin(), tok_sec.begin() + tok_sec.size() / 2, tok_sec.end());
+            tg_median_tok_s = 1.0 / std::max(tok_sec[tok_sec.size() / 2], 1e-9);
+        }
     } catch (const std::exception & e) {
         ok = false;
         err_msg = e.what();
@@ -1026,6 +1101,9 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     const ProcMemSnapshot mem_after = read_proc_meminfo();
 
     llama_detach_threadpool(ctx);
+    if (tp_batch) {
+        ggml_threadpool_free(tp_batch);
+    }
     if (tp_dec) {
         ggml_threadpool_free(tp_dec);
     }
@@ -1039,6 +1117,11 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         << ",\"loadMs\":" << load_ms
         << ",\"ppTokPerSec\":" << pp_tok_s
         << ",\"tgTokPerSec\":" << tg_tok_s
+        << ",\"ppColdTokPerSec\":" << pp_cold_tok_s
+        << ",\"tgMedianTokPerSec\":" << tg_median_tok_s
+        << ",\"nThreadsBatch\":" << cparams.n_threads_batch
+        << ",\"thpMode\":\"" << json_escape(thp_mode) << "\""
+        << ",\"anonHugeMb\":" << (anon_huge_bytes / (1024.0 * 1024.0))
         << ",\"actualUbatch\":" << actual_ubatch
         << ",\"memAvailBeforeMb\":" << (mem_before.available_bytes / (1024.0 * 1024.0))
         << ",\"memAvailAfterMb\":" << (mem_after.available_bytes / (1024.0 * 1024.0))

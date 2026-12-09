@@ -276,13 +276,18 @@ class EngineViewModel(private val repository: EngineRepository) : ViewModel() {
       sb.appendLine(
         String.format(
           Locale.US,
-          "GGUF (%s): load=%.0fms pp=%.2f tok/s tg=%.2f tok/s ub=%d memAfter=%.1f MiB",
+          "GGUF (%s): load=%.0fms pp=%.2f tok/s (cold %.2f) tg=%.2f tok/s (median %.2f) ub=%d tb=%d memAfter=%.1f MiB thp=%s huge=%.0f MiB",
           st.selectedModelName ?: "model",
           g.loadMs,
           g.ppTokPerSec,
+          g.ppColdTokPerSec,
           g.tgTokPerSec,
+          g.tgMedianTokPerSec,
           g.actualUbatch,
+          g.nThreadsBatch,
           g.memAvailAfterMb,
+          g.thpMode,
+          g.anonHugeMb,
         )
       )
     }

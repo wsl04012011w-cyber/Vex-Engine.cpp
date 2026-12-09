@@ -100,6 +100,11 @@ data class GgufBenchReport(
   val memAvailBeforeMb: Double,
   val memAvailAfterMb: Double,
   val error: String,
+  val ppColdTokPerSec: Double = 0.0,
+  val tgMedianTokPerSec: Double = 0.0,
+  val nThreadsBatch: Int = 0,
+  val thpMode: String = "",
+  val anonHugeMb: Double = 0.0,
 )
 
 object EngineJsonParser {
@@ -234,6 +239,11 @@ object EngineJsonParser {
       memAvailBeforeMb = obj.optDouble("memAvailBeforeMb", 0.0),
       memAvailAfterMb = obj.optDouble("memAvailAfterMb", 0.0),
       error = obj.optString("error", ""),
+      ppColdTokPerSec = obj.optDouble("ppColdTokPerSec", 0.0),
+      tgMedianTokPerSec = obj.optDouble("tgMedianTokPerSec", 0.0),
+      nThreadsBatch = obj.optInt("nThreadsBatch", 0),
+      thpMode = obj.optString("thpMode", ""),
+      anonHugeMb = obj.optDouble("anonHugeMb", 0.0),
     )
   }
 }
