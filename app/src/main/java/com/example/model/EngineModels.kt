@@ -81,7 +81,9 @@ enum class RepackMode(val nativeValue: Int) {
 }
 
 data class GgufBenchConfig(
-  val threads: Int = 4,
+  // Decode is memory-bound: on the Galaxy A36 2 threads beat 3 and 4 (11.2 vs 10.3 vs 9.0 tok/s).
+  // Prefill still runs on max(threads, 4) P-core threads (n_threads_batch in the JNI runner).
+  val threads: Int = 2,
   val pinPCores: Boolean = true,
   val nBatch: Int = 512,
   val nUbatch: Int = 512,

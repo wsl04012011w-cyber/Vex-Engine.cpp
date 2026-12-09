@@ -1023,6 +1023,8 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
     double pp_cold_tok_s = 0.0;
     double pp_untiled_tok_s = 0.0;
     double tg_median_tok_s = 0.0;
+    std::string decode_profile = "null";
+    std::string prefill_profile = "null";
     bool ok = true;
     std::string err_msg;
 
@@ -1117,6 +1119,46 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
             std::nth_element(tok_sec.begin(), tok_sec.begin() + tok_sec.size() / 2, tok_sec.end());
             tg_median_tok_s = 1.0 / std::max(tok_sec[tok_sec.size() / 2], 1e-9);
         }
+
+        // Per-op profile of extra (untimed) decode tokens and one prefill, so time can be split
+        // into compute vs barrier wait per thread on the device. Does not affect the numbers above.
+        auto dump_profile = []() {
+            std::string buf(ggml_cpu_profile_dump_json(nullptr, 0) + 1, '\0');
+            ggml_cpu_profile_dump_json(&buf[0], buf.size());
+            buf.resize(std::strlen(buf.c_str()));
+            return buf;
+        };
+        {
+            const int n_prof = 32;
+            ggml_cpu_profile_reset();
+            ggml_cpu_profile_set_enabled(true);
+            for (int i = 0; i < n_prof; ++i) {
+                llama_batch_ext_clear(bg.batch);
+                const llama_token tok = static_cast<llama_token>((i + 7) % n_vocab);
+                const int32_t idx = llama_batch_ext_add_token(bg.batch, 0, tok);
+                expect_true(idx >= 0, "llama_batch_ext_add_token profile failed");
+                llama_pos pos = static_cast<llama_pos>(pp + tg + i);
+                llama_batch_ext_set_pos(bg.batch, idx, &pos);
+                llama_batch_ext_set_output_logits(bg.batch, idx, true);
+                expect_true(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, bg.batch) == 0, "Profile decode llama_process failed");
+            }
+            ggml_cpu_profile_set_enabled(false);
+            decode_profile = dump_profile();
+
+            llama_batch_ext_clear(bg.batch);
+            for (int i = 0; i < pp; ++i) {
+                const int32_t idx = llama_batch_ext_add_token(bg.batch, 0, bos);
+                expect_true(idx >= 0, "llama_batch_ext_add_token profile prefill failed");
+                llama_pos pos = static_cast<llama_pos>(i);
+                llama_batch_ext_set_pos(bg.batch, idx, &pos);
+                llama_batch_ext_set_output_logits(bg.batch, idx, i == (pp - 1));
+            }
+            ggml_cpu_profile_reset();
+            ggml_cpu_profile_set_enabled(true);
+            timed_prefill();
+            ggml_cpu_profile_set_enabled(false);
+            prefill_profile = dump_profile();
+        }
     } catch (const std::exception & e) {
         ok = false;
         err_msg = e.what();
@@ -1151,6 +1193,8 @@ Java_com_example_nativebridge_NativeLlamaEngine_nativeRunGgufBenchmark(
         << ",\"actualUbatch\":" << actual_ubatch
         << ",\"memAvailBeforeMb\":" << (mem_before.available_bytes / (1024.0 * 1024.0))
         << ",\"memAvailAfterMb\":" << (mem_after.available_bytes / (1024.0 * 1024.0))
+        << ",\"decodeProfile\":" << decode_profile
+        << ",\"prefillProfile\":" << prefill_profile
         << ",\"error\":\"" << json_escape(err_msg) << "\"}";
 
     return env->NewStringUTF(out.str().c_str());
