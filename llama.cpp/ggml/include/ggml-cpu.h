@@ -34,6 +34,15 @@ extern "C" {
         GGML_NUMA_STRATEGY_COUNT
     };
 
+    // Lightweight per-op profiler for the CPU graph executor (off by default).
+    // While enabled, every graph node records compute time and post-node barrier wait time per
+    // thread, plus the delay between graph kickoff and each worker starting.
+    GGML_BACKEND_API void    ggml_cpu_profile_set_enabled(bool enabled);
+    GGML_BACKEND_API void    ggml_cpu_profile_reset(void);
+    // Writes the accumulated profile as a JSON object into buf (always NUL-terminated).
+    // Returns the length the full JSON needs, excluding the NUL.
+    GGML_BACKEND_API size_t  ggml_cpu_profile_dump_json(char * buf, size_t size);
+
     GGML_BACKEND_API void    ggml_numa_init(enum ggml_numa_strategy numa); // call once for better performance on NUMA systems
     GGML_BACKEND_API bool    ggml_is_numa(void); // true if init detected that system has >1 NUMA node
 

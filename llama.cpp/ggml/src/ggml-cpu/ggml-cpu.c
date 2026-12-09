@@ -2544,7 +2544,10 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
                 case GGML_GLU_OP_GEGLU_QUICK:
                 case GGML_GLU_OP_SWIGLU_CLAMP:
                     {
-                        n_tasks = ggml_nelements(node) >= 16384 ? n_threads : 1;
+                        // Idle threads wait at the post-node barrier anyway, so splitting a
+                        // single decode row (e.g. 6912 for Gemma 3 1B) costs no extra sync.
+                        // The f32 kernels split one row into >= 64-float column blocks.
+                        n_tasks = ggml_nelements(node) >= 4096 ? n_threads : 1;
                     } break;
                 default:
                     GGML_ABORT("fatal error");
@@ -3281,6 +3284,93 @@ struct ggml_cplan ggml_graph_plan(
 }
 
 
+
+//
+// per-op profiler (see ggml_cpu_profile_set_enabled in ggml-cpu.h)
+//
+
+#define GGML_CPU_PROF_MAX_THREADS 8
+
+struct ggml_cpu_prof_slot {
+    uint64_t compute_ns[GGML_OP_COUNT];
+    uint64_t barrier_ns[GGML_OP_COUNT];
+    uint64_t count[GGML_OP_COUNT];
+    uint64_t start_lag_ns;
+    uint64_t graphs;
+    char     pad[64];
+};
+
+static atomic_bool g_cpu_prof_enabled = false;
+static volatile uint64_t g_cpu_prof_kickoff_ns = 0; // profiling only: a torn read just skews one sample
+static struct ggml_cpu_prof_slot g_cpu_prof[GGML_CPU_PROF_MAX_THREADS];
+static uint64_t g_cpu_prof_graph_ns = 0;   // written by thread 0 only
+static uint64_t g_cpu_prof_graph_nodes = 0;
+
+static inline uint64_t ggml_cpu_prof_now(void) {
+#if defined(_WIN32)
+    return (uint64_t) ggml_time_us() * 1000ull;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+#endif
+}
+
+void ggml_cpu_profile_set_enabled(bool enabled) {
+    atomic_store(&g_cpu_prof_enabled, enabled);
+}
+
+void ggml_cpu_profile_reset(void) {
+    memset(g_cpu_prof, 0, sizeof(g_cpu_prof));
+    g_cpu_prof_graph_ns    = 0;
+    g_cpu_prof_graph_nodes = 0;
+}
+
+size_t ggml_cpu_profile_dump_json(char * buf, size_t size) {
+    size_t len = 0;
+    char dummy[1];
+    char * out = (buf && size) ? buf : dummy;
+    const size_t cap = (buf && size) ? size : sizeof(dummy);
+#define PROF_APPEND(...) do { \
+        const size_t off_ = len < cap - 1 ? len : cap - 1; \
+        int w_ = snprintf(out + off_, cap - off_, __VA_ARGS__); \
+        if (w_ > 0) len += (size_t) w_; \
+    } while (0)
+    out[0] = 0;
+
+    int n_thr = 0;
+    for (int t = 0; t < GGML_CPU_PROF_MAX_THREADS; ++t) {
+        if (g_cpu_prof[t].graphs > 0) n_thr = t + 1;
+    }
+    const uint64_t graphs = g_cpu_prof[0].graphs ? g_cpu_prof[0].graphs : 1;
+
+    PROF_APPEND("{\"graphs\":%" PRIu64 ",\"threads\":%d,\"graphMs\":%.4f,\"nodesPerGraph\":%.1f,\"startLagUs\":[",
+                g_cpu_prof[0].graphs, n_thr, g_cpu_prof_graph_ns / 1e6 / graphs, (double) g_cpu_prof_graph_nodes / graphs);
+    for (int t = 0; t < n_thr; ++t) {
+        const uint64_t g = g_cpu_prof[t].graphs ? g_cpu_prof[t].graphs : 1;
+        PROF_APPEND("%s%.1f", t ? "," : "", g_cpu_prof[t].start_lag_ns / 1e3 / g);
+    }
+    PROF_APPEND("],\"ops\":[");
+    bool first = true;
+    for (int op = 0; op < GGML_OP_COUNT; ++op) {
+        if (g_cpu_prof[0].count[op] == 0) continue;
+        PROF_APPEND("%s{\"op\":\"%s\",\"n\":%.1f,\"computeMs\":[", first ? "" : ",", ggml_op_name((enum ggml_op) op),
+                    (double) g_cpu_prof[0].count[op] / graphs);
+        first = false;
+        for (int t = 0; t < n_thr; ++t) {
+            PROF_APPEND("%s%.4f", t ? "," : "", g_cpu_prof[t].compute_ns[op] / 1e6 / graphs);
+        }
+        PROF_APPEND("],\"barrierMs\":[");
+        for (int t = 0; t < n_thr; ++t) {
+            PROF_APPEND("%s%.4f", t ? "," : "", g_cpu_prof[t].barrier_ns[op] / 1e6 / graphs);
+        }
+        PROF_APPEND("]}");
+    }
+    PROF_APPEND("]}");
+#undef PROF_APPEND
+    return len;
+}
+
 // Try to fuse the current node with subsequent nodes for better performance.
 // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
 static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
@@ -3347,6 +3437,19 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
 #endif
 
+    const bool prof = atomic_load_explicit(&g_cpu_prof_enabled, memory_order_relaxed) &&
+                      state->ith < GGML_CPU_PROF_MAX_THREADS;
+    struct ggml_cpu_prof_slot * ps = prof ? &g_cpu_prof[state->ith] : NULL;
+    uint64_t prof_t_graph0 = 0;
+    if (ps) {
+        prof_t_graph0 = ggml_cpu_prof_now();
+        const uint64_t kick = g_cpu_prof_kickoff_ns;
+        if (kick != 0 && prof_t_graph0 > kick) {
+            ps->start_lag_ns += prof_t_graph0 - kick;
+        }
+        ps->graphs++;
+    }
+
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
@@ -3358,6 +3461,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
             continue;
         }
+
+        const uint64_t prof_t0 = ps ? ggml_cpu_prof_now() : 0;
+        const enum ggml_op prof_op = node->op;
 
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
@@ -3374,9 +3480,25 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             tp->ec    = GGML_STATUS_ABORTED;
         }
 
+        const uint64_t prof_t1 = ps ? ggml_cpu_prof_now() : 0;
+
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+
+        if (ps) {
+            const uint64_t prof_t2 = ggml_cpu_prof_now();
+            ps->compute_ns[prof_op] += prof_t1 - prof_t0;
+            ps->barrier_ns[prof_op] += prof_t2 - prof_t1;
+            ps->count[prof_op]++;
+            if (state->ith == 0) {
+                g_cpu_prof_graph_nodes++;
+            }
+        }
+    }
+
+    if (ps && state->ith == 0) {
+        g_cpu_prof_graph_ns += ggml_cpu_prof_now() - prof_t_graph0;
     }
 
 #ifdef GGML_USE_OPENMP
@@ -3681,6 +3803,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     if (n_threads > threadpool->n_threads) {
         GGML_LOG_WARN("cplan requested more threads (%d) than available (%d)\n", n_threads, threadpool->n_threads);
         n_threads = threadpool->n_threads;
+    }
+
+    if (atomic_load_explicit(&g_cpu_prof_enabled, memory_order_relaxed)) {
+        g_cpu_prof_kickoff_ns = ggml_cpu_prof_now();
     }
 
     // Kick all threads to start the new graph

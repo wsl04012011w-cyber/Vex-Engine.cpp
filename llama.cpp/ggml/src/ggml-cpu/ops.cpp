@@ -3095,6 +3095,30 @@ static void ggml_compute_forward_reglu_f32(
 
     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
 
+    // Single-token decode has one row: split it by columns so every thread gets work instead
+    // of nth-1 threads waiting at the barrier. Blocks are multiples of 64 floats, so SIMD tails
+    // (and therefore results) match the row-wise path.
+    if (nr < nth) {
+        const int ncb = (nth + nr - 1) / nr;
+        const int cb  = (((nc + ncb - 1) / ncb) + 63) & ~63;
+        for (int it = ith; it < nr * ncb; it += nth) {
+            const int i1 = it / ncb;
+            const int c0 = (it % ncb) * cb;
+            const int c1 = MIN(c0 + cb, nc);
+            if (c0 >= c1) {
+                continue;
+            }
+            float * src0_p = (float *) (src0_d + i1*src0_o);
+            float * src1_p = (float *) (src1_d + i1*src1_o);
+            if (!src1) {
+                src0_p += swapped ? nc : 0;
+                src1_p += swapped ? 0 : nc;
+            }
+            ggml_vec_reglu_f32(c1 - c0, (float *) ((char *) dst->data + i1*(dst->nb[1])) + c0, src0_p + c0, src1_p + c0);
+        }
+        return;
+    }
+
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
 
@@ -3248,6 +3272,30 @@ static void ggml_compute_forward_geglu_f32(
 
     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
 
+    // Single-token decode has one row: split it by columns so every thread gets work instead
+    // of nth-1 threads waiting at the barrier. Blocks are multiples of 64 floats, so SIMD tails
+    // (and therefore results) match the row-wise path.
+    if (nr < nth) {
+        const int ncb = (nth + nr - 1) / nr;
+        const int cb  = (((nc + ncb - 1) / ncb) + 63) & ~63;
+        for (int it = ith; it < nr * ncb; it += nth) {
+            const int i1 = it / ncb;
+            const int c0 = (it % ncb) * cb;
+            const int c1 = MIN(c0 + cb, nc);
+            if (c0 >= c1) {
+                continue;
+            }
+            float * src0_p = (float *) (src0_d + i1*src0_o);
+            float * src1_p = (float *) (src1_d + i1*src1_o);
+            if (!src1) {
+                src0_p += swapped ? nc : 0;
+                src1_p += swapped ? 0 : nc;
+            }
+            ggml_vec_geglu_f32(c1 - c0, (float *) ((char *) dst->data + i1*(dst->nb[1])) + c0, src0_p + c0, src1_p + c0);
+        }
+        return;
+    }
+
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
 
@@ -3400,6 +3448,30 @@ static void ggml_compute_forward_swiglu_f32(
     GGML_ASSERT(ggml_nrows(dst) == nr);
 
     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+
+    // Single-token decode has one row: split it by columns so every thread gets work instead
+    // of nth-1 threads waiting at the barrier. Blocks are multiples of 64 floats, so SIMD tails
+    // (and therefore results) match the row-wise path.
+    if (nr < nth) {
+        const int ncb = (nth + nr - 1) / nr;
+        const int cb  = (((nc + ncb - 1) / ncb) + 63) & ~63;
+        for (int it = ith; it < nr * ncb; it += nth) {
+            const int i1 = it / ncb;
+            const int c0 = (it % ncb) * cb;
+            const int c1 = MIN(c0 + cb, nc);
+            if (c0 >= c1) {
+                continue;
+            }
+            float * src0_p = (float *) (src0_d + i1*src0_o);
+            float * src1_p = (float *) (src1_d + i1*src1_o);
+            if (!src1) {
+                src0_p += swapped ? nc : 0;
+                src1_p += swapped ? 0 : nc;
+            }
+            ggml_vec_swiglu_f32(c1 - c0, (float *) ((char *) dst->data + i1*(dst->nb[1])) + c0, src0_p + c0, src1_p + c0);
+        }
+        return;
+    }
 
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
@@ -3854,6 +3926,30 @@ static void ggml_compute_forward_geglu_erf_f32(
 
     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
 
+    // Single-token decode has one row: split it by columns so every thread gets work instead
+    // of nth-1 threads waiting at the barrier. Blocks are multiples of 64 floats, so SIMD tails
+    // (and therefore results) match the row-wise path.
+    if (nr < nth) {
+        const int ncb = (nth + nr - 1) / nr;
+        const int cb  = (((nc + ncb - 1) / ncb) + 63) & ~63;
+        for (int it = ith; it < nr * ncb; it += nth) {
+            const int i1 = it / ncb;
+            const int c0 = (it % ncb) * cb;
+            const int c1 = MIN(c0 + cb, nc);
+            if (c0 >= c1) {
+                continue;
+            }
+            float * src0_p = (float *) (src0_d + i1*src0_o);
+            float * src1_p = (float *) (src1_d + i1*src1_o);
+            if (!src1) {
+                src0_p += swapped ? nc : 0;
+                src1_p += swapped ? 0 : nc;
+            }
+            ggml_vec_geglu_erf_f32(c1 - c0, (float *) ((char *) dst->data + i1*(dst->nb[1])) + c0, src0_p + c0, src1_p + c0);
+        }
+        return;
+    }
+
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
 
@@ -4006,6 +4102,30 @@ static void ggml_compute_forward_geglu_quick_f32(
     GGML_ASSERT(ggml_nrows(dst) == nr);
 
     const int32_t swapped = ggml_get_op_params_i32(dst, 1);
+
+    // Single-token decode has one row: split it by columns so every thread gets work instead
+    // of nth-1 threads waiting at the barrier. Blocks are multiples of 64 floats, so SIMD tails
+    // (and therefore results) match the row-wise path.
+    if (nr < nth) {
+        const int ncb = (nth + nr - 1) / nr;
+        const int cb  = (((nc + ncb - 1) / ncb) + 63) & ~63;
+        for (int it = ith; it < nr * ncb; it += nth) {
+            const int i1 = it / ncb;
+            const int c0 = (it % ncb) * cb;
+            const int c1 = MIN(c0 + cb, nc);
+            if (c0 >= c1) {
+                continue;
+            }
+            float * src0_p = (float *) (src0_d + i1*src0_o);
+            float * src1_p = (float *) (src1_d + i1*src1_o);
+            if (!src1) {
+                src0_p += swapped ? nc : 0;
+                src1_p += swapped ? 0 : nc;
+            }
+            ggml_vec_geglu_quick_f32(c1 - c0, (float *) ((char *) dst->data + i1*(dst->nb[1])) + c0, src0_p + c0, src1_p + c0);
+        }
+        return;
+    }
 
     // rows per thread
     const int dr = (nr + nth - 1)/nth;
