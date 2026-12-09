@@ -481,6 +481,21 @@ static inline bool lcm_size(size_t a, size_t b, size_t & result) {
     return true;
 }
 
+// Largest 16-row LHS block (bytes) for which the prefill GEMM chunk is capped to an L2-sized RHS tile.
+static constexpr size_t GGML_KLEIDIAI_GEMM_LHS_BLOCK_MAX = 32 * 1024;
+
+// Packed RHS bytes a prefill GEMM chunk may span. GGML_KLEIDIAI_GEMM_RHS_KB overrides the
+// default (0 restores the plain n / (threads * multiplier) split). Read on every GEMM call so a
+// benchmark can A/B both settings in one process; this is never on the decode (GEMV) path.
+static inline size_t kleidiai_gemm_rhs_budget_bytes() {
+    const char * env = getenv("GGML_KLEIDIAI_GEMM_RHS_KB");
+    if (env != nullptr) {
+        const long kb = strtol(env, nullptr, 10);
+        return kb > 0 ? (size_t) kb * 1024 : 0;
+    }
+    return 128 * 1024;
+}
+
 static inline size_t ceil_div_size(size_t a, size_t b) {
     return b == 0 ? 0 : (a + b - 1) / b;
 }
@@ -1602,6 +1617,22 @@ class tensor_traits : public ggml::cpu::tensor_traits {
         if (chunk_cols == 0) {
             chunk_cols = common_step;
         }
+        // Prefill cache blocking. The NEON GEMM kernels walk 16-row LHS blocks in their outer
+        // loop and sweep every column of the chunk in the inner loop, so the chunk's packed RHS
+        // (chunk_cols * k bytes) is re-read once per 16 rows. With the default split the FFN
+        // up/gate chunks are ~500 KiB per thread (n=6912, k=1152), larger than a Cortex-A78 L2,
+        // and get re-streamed from L3/DRAM m/16 times. Cap the chunk so its RHS stays L2 resident
+        // whenever the 16-row LHS block is small enough to live in L1 (k <= 2048); for larger k
+        // the LHS block does not fit either and the default split is kept.
+        if (!is_gemv && runtime_count == 1 && !is_sme_family(runtime[0].kernels->required_cpu)) {
+            const size_t budget = kleidiai_gemm_rhs_budget_bytes();
+            const size_t m_step = runtime[0].kernel->get_m_step();
+            if (budget > 0 && k > 0 && k * std::max<size_t>(m_step, 1) <= GGML_KLEIDIAI_GEMM_LHS_BLOCK_MAX) {
+                const size_t cap = std::max(common_step, ((budget / k) / common_step) * common_step);
+                chunk_cols = std::min(chunk_cols, cap);
+            }
+        }
+
         // If common_step is larger than n, the loop below runs one valid tail chunk
         // with cols == n.
         const size_t nchunk_size = std::max<size_t>(1, ceil_div_size(n, chunk_cols));
