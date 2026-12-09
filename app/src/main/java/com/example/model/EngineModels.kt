@@ -91,6 +91,7 @@ data class GgufBenchConfig(
   val quantKvQ8: Boolean = false,
 )
 
+// Native benchmark reports per-step decode latency for stability analysis.
 data class GgufBenchReport(
   val ok: Boolean,
   val loadMs: Double,
